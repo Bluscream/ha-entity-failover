@@ -92,8 +92,9 @@ and colour; if none comes up in time, the device stays on without them. The powe
 also the last resort for turning off. Its settings can be changed while the device is off.
 
 **Device.** Each failover entity is its own device, named after it and placed in the first
-source's area when it is created. It shares its sources' hardware connections (MAC and
-Bluetooth addresses), so their devices are listed under **Linked devices** on its page.
+source's area when it is created. It shares its sources' and its power switch's hardware connections (MAC and
+Bluetooth addresses) and device identifiers, so their devices are listed under **Linked devices**
+on its page.
 
 **Loops.** A source that leads back to the failover entity itself, such as a group or
 template containing it, fails at once with an explanation instead of waiting for the

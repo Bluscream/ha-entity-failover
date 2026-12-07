@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_PLATFORM, CONF_SOURCES, DOMAIN
+from .const import CONF_PLATFORM, CONF_POWER, CONF_SOURCES, DOMAIN
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -35,11 +35,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Start in the first source's area; afterwards the area is the user's to change.
     if is_new and (area_id := _first_source_area(hass, entry)) is not None:
         devices.async_update_device(device.id, area_id=area_id)
-    # Sharing the sources' hardware connections (MAC, Bluetooth address) makes
-    # Home Assistant list their devices under "Linked devices".
-    connections = _source_connections(hass, entry)
-    if connections != device.connections:
-        devices.async_update_device(device.id, new_connections=connections)
+    # Home Assistant lists devices that share a connection (MAC, Bluetooth
+    # address) or an identifier as "Linked devices"; sharing the sources' and
+    # the power switch's makes their devices reachable from this one.
+    connections, identifiers = _linked(hass, entry)
+    identifiers.add(identifier)
+    if connections != device.connections or identifiers != device.identifiers:
+        devices.async_update_device(
+            device.id, new_connections=connections, new_identifiers=identifiers
+        )
     await hass.config_entries.async_forward_entry_setups(entry, [entry.data[CONF_PLATFORM]])
     loaded = (dict(entry.data), dict(entry.options))
 
@@ -62,21 +66,26 @@ def _rename_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
         devices.async_update_device(device.id, name=entry.title)
 
 
-def _source_connections(hass: HomeAssistant, entry: ConfigEntry) -> set[tuple[str, str]]:
-    """Return the connections of every source's device."""
+def _linked(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Return the connections and identifiers of the sources' and power switch's devices."""
     entities = er.async_get(hass)
     devices = dr.async_get(hass)
     connections: set[tuple[str, str]] = set()
-    for reference in entry.data[CONF_SOURCES]:
+    identifiers: set[tuple[str, str]] = set()
+    references = [*entry.data[CONF_SOURCES], *filter(None, [entry.data.get(CONF_POWER)])]
+    for reference in references:
         entity_id = er.async_resolve_entity_id(entities, reference)
         registered = entities.async_get(entity_id) if entity_id else None
         if registered is None or registered.device_id is None:
             continue
-        # Sub-devices (the sockets of a strip) have no connections of their own.
+        # Sub-devices (the sockets of a strip) have nothing of their own to share.
         source_device = devices.async_get(registered.device_id)
         if isinstance(source_device, dr.DeviceEntry):
             connections |= source_device.connections
-    return connections
+            identifiers |= {i for i in source_device.identifiers if i[0] != DOMAIN}
+    return connections, identifiers
 
 
 def _first_source_area(hass: HomeAssistant, entry: ConfigEntry) -> str | None:

@@ -156,6 +156,47 @@ async def test_source_devices_are_linked(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.usefixtures("devices")
+async def test_devices_without_a_mac_and_the_power_switch_are_linked(hass: HomeAssistant) -> None:
+    """Devices that only have identifiers (Tuya, say) and the power switch's are linked too."""
+    await create(hass, "Holder", "light.b", "switch.socket")
+    holder = hass.config_entries.async_entries(DOMAIN)[0]
+    registry = dr.async_get(hass)
+    tuya = registry.async_get_or_create(
+        config_entry_id=holder.entry_id, identifiers={("tuya", "bf1234")}
+    )
+    relay_board = registry.async_get_or_create(
+        config_entry_id=holder.entry_id,
+        identifiers={("esphome", "board")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:99:01")},
+    )
+    entities = er.async_get(hass)
+    entities.async_update_entity("light.a", device_id=tuya.id)
+    socket2 = SyntheticSwitch("Relay 2")
+    await add(hass, socket2)
+    entities.async_update_entity("switch.relay_2", device_id=relay_board.id)
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"],
+        {
+            "name": "Linked",
+            "sources": ["light.a", "switch.socket"],
+            "power_switch": "switch.relay_2",
+        },
+    )
+    await hass.async_block_till_done()
+    assert result["type"] == "create_entry", result
+    registered = entities.async_get("light.linked")
+    assert registered is not None
+    assert registered.device_id is not None
+    device = registry.async_get(registered.device_id)
+    assert device is not None
+    assert ("tuya", "bf1234") in device.identifiers
+    assert ("esphome", "board") in device.identifiers
+    assert (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:99:01") in device.connections
+    assert (DOMAIN, result["result"].entry_id) in device.identifiers
+
+
+@pytest.mark.usefixtures("devices")
 async def test_reconfigure_changes_the_order(hass: HomeAssistant) -> None:
     """Reconfigure keeps the entity and swaps which source comes first."""
     await create(hass, "Lamp", "light.a", "light.b")
