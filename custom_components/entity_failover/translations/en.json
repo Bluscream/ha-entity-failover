@@ -75,7 +75,8 @@
     "all_failed": {
       "message": "Every source failed: {failures}"
     },
-    "color_temp_out_of_range": {
+    "loop": { "message": "{entity_id} reached itself through one of its sources (a group or template containing it). Remove it from that source." },
+    "color_temp_out_of_range":{
       "message": "The color temperature is outside the range all sources share."
     }
   }

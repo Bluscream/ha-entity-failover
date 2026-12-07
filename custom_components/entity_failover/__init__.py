@@ -35,6 +35,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Start in the first source's area; afterwards the area is the user's to change.
     if is_new and (area_id := _first_source_area(hass, entry)) is not None:
         devices.async_update_device(device.id, area_id=area_id)
+    # Sharing the sources' hardware connections (MAC, Bluetooth address) makes
+    # Home Assistant list their devices under "Linked devices".
+    connections = _source_connections(hass, entry)
+    if connections != device.connections:
+        devices.async_update_device(device.id, new_connections=connections)
     await hass.config_entries.async_forward_entry_setups(entry, [entry.data[CONF_PLATFORM]])
     loaded = (dict(entry.data), dict(entry.options))
 
@@ -55,6 +60,23 @@ def _rename_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
     device = devices.async_get_device_by_identifier((DOMAIN, entry.entry_id), entry.entry_id)
     if device is not None and device.name != entry.title:
         devices.async_update_device(device.id, name=entry.title)
+
+
+def _source_connections(hass: HomeAssistant, entry: ConfigEntry) -> set[tuple[str, str]]:
+    """Return the connections of every source's device."""
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+    connections: set[tuple[str, str]] = set()
+    for reference in entry.data[CONF_SOURCES]:
+        entity_id = er.async_resolve_entity_id(entities, reference)
+        registered = entities.async_get(entity_id) if entity_id else None
+        if registered is None or registered.device_id is None:
+            continue
+        # Sub-devices (the sockets of a strip) have no connections of their own.
+        source_device = devices.async_get(registered.device_id)
+        if isinstance(source_device, dr.DeviceEntry):
+            connections |= source_device.connections
+    return connections
 
 
 def _first_source_area(hass: HomeAssistant, entry: ConfigEntry) -> str | None:

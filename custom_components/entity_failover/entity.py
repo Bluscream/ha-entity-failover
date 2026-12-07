@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -32,7 +33,9 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
+from .config_flow import SourceError, capabilities_for
 from .const import (
+    CONF_CAPABILITIES,
     CONF_COMMAND_TIMEOUT,
     CONF_PLATFORM,
     CONF_SOURCES,
@@ -59,6 +62,21 @@ _OFF_KEYS: Final = frozenset({"transition", "flash"})
 _MEDIA_ON: Final = frozenset({"on", "playing", "paused", "idle", "buffering"})
 #: Seconds a source that failed a command is passed over, unless it changes state first.
 SUSPECT_COOLDOWN: Final = 300.0
+#: State attributes the shared capabilities are computed from.
+_CAPABILITY_KEYS: Final = (
+    "supported_color_modes",
+    "min_color_temp_kelvin",
+    "max_color_temp_kelvin",
+    "supported_features",
+    "hvac_modes",
+    "min_temp",
+    "max_temp",
+    "target_temp_step",
+)
+#: Failover entities whose command is running further up the current call chain.
+#: Service calls run in the caller's task or in tasks copied from it, so a
+#: command that comes back through a group or template still sees the outer one.
+_RUNNING: ContextVar[frozenset[str]] = ContextVar("entity_failover_running", default=frozenset())
 
 
 class SourceFailedError(HomeAssistantError):
@@ -116,6 +134,7 @@ class FailoverEntity(Entity):
             manufacturer="Entity Failover",
             model=f"Failover {entry.data[CONF_PLATFORM]}",
         )
+        self._entry = entry
         self._platform: str = entry.data[CONF_PLATFORM]
         self._references: tuple[str, ...] = tuple(entry.data[CONF_SOURCES])
         self._command_timeout = float(
@@ -204,6 +223,7 @@ class FailoverEntity(Entity):
         self.async_on_remove(
             self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed)
         )
+        self._refresh_capabilities()
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop a command still running, so it cannot act after a newer entity took over."""
@@ -259,7 +279,26 @@ class FailoverEntity(Entity):
             # A source whose state moves is alive again.
             self._suspects.pop(entity_id, None)
         self._check_guard(entity_id, new)
+        if new is not None and new.domain == self._platform and _capabilities_changed(old, new):
+            self._refresh_capabilities()
         self.async_write_ha_state()
+
+    @callback
+    def _refresh_capabilities(self) -> None:
+        """Re-read the shared controls; if they changed, store them, which reloads the entity.
+
+        Only possible while every source of the entity's own type reports.
+        """
+        try:
+            capabilities = capabilities_for(self.hass, self._platform, list(self._sources))
+        except SourceError:
+            return
+        if capabilities == self._entry.data.get(CONF_CAPABILITIES):
+            return
+        _LOGGER.info("%s: the sources' shared controls changed, reloading", self.entity_id)
+        self.hass.config_entries.async_update_entry(
+            self._entry, data={**self._entry.data, CONF_CAPABILITIES: capabilities}
+        )
 
     # Commands
 
@@ -273,6 +312,15 @@ class FailoverEntity(Entity):
         power command waiting behind another is dropped once a newer power
         command arrives.
         """
+        running = _RUNNING.get()
+        if self.entity_id in running:
+            # A source leads back here (a group or template containing this
+            # entity); waiting for the lock would only end at the timeout.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="loop",
+                translation_placeholders={"entity_id": self.entity_id},
+            )
         # Captured now: a state write during a long failover may reset it.
         context = self._context
         power = service in _POWER_SERVICES
@@ -284,9 +332,11 @@ class FailoverEntity(Entity):
                 _LOGGER.debug("%s: %s superseded by a newer command", self.entity_id, service)
                 return
             self._command_task = asyncio.current_task()
+            token = _RUNNING.set(running | {self.entity_id})
             try:
                 await self._async_run(service, data or {}, context)
             finally:
+                _RUNNING.reset(token)
                 self._command_task = None
 
     async def _async_run(
@@ -455,6 +505,15 @@ class FailoverEntity(Entity):
             "at": dt_util.utcnow().isoformat(),
         }
         self.async_write_ha_state()
+
+
+def _capabilities_changed(old: State | None, new: State) -> bool:
+    """Return whether a source started reporting, or changed what it supports."""
+    if new.state in _NO_STATE:
+        return False
+    if old is None or old.state in _NO_STATE:
+        return True
+    return any(old.attributes.get(k) != new.attributes.get(k) for k in _CAPABILITY_KEYS)
 
 
 def _wanted_state(service: str) -> bool | None:

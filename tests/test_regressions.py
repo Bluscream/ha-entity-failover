@@ -192,6 +192,71 @@ async def test_command_context_survives_a_slow_failover(hass: HomeAssistant) -> 
     )
 
 
+class LoopingSwitch(SyntheticSwitch):
+    """A source that, like a group containing the failover entity, calls it back."""
+
+    target = ""
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the failover entity on, which leads back here."""
+        self.calls.append(("on", kwargs))
+        await self.hass.services.async_call(
+            "switch", "turn_on", {"entity_id": self.target}, blocking=True
+        )
+
+
+async def test_loop_back_is_stopped_at_once(hass: HomeAssistant) -> None:
+    """A source leading back to the failover entity fails fast instead of at the timeout."""
+    looper, socket = LoopingSwitch("Looper"), SyntheticSwitch("Loop Socket")
+    await add(hass, looper, socket)
+    assert (await create(hass, "Loop", "switch.looper", "switch.loop_socket"))[
+        "type"
+    ] == "create_entry"
+    looper.target = "switch.loop"
+    async with asyncio.timeout(5):  # the default command timeout is 45 s
+        await call(hass, "turn_on", "switch.loop")
+    assert socket.calls == [("on", {})]
+    reason = hass.states.get("switch.loop").attributes["last_failover"]["reason"]
+    assert "reached itself" in reason
+
+
+async def test_capabilities_follow_the_sources(hass: HomeAssistant) -> None:
+    """Shared controls are re-read when a source changes what it supports."""
+    from homeassistant.components.light import ColorMode  # noqa: PLC0415 - test-local
+
+    from .conftest import SyntheticLight  # noqa: PLC0415 - test-local
+
+    a = SyntheticLight("Cap A", (ColorMode.HS, ColorMode.COLOR_TEMP))
+    b = SyntheticLight("Cap B", (ColorMode.HS, ColorMode.COLOR_TEMP))
+    await add(hass, a, b)
+    await create(hass, "Cap", "light.cap_a", "light.cap_b")
+    assert hass.states.get("light.cap").attributes["min_color_temp_kelvin"] == 2700
+    b._attr_min_color_temp_kelvin = 3000
+    b.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert hass.states.get("light.cap").attributes["min_color_temp_kelvin"] == 3000
+
+
+async def test_thermostat_step_in_home_assistant_unit(hass: HomeAssistant) -> None:
+    """A Fahrenheit thermostat's 1 °F step is about 0.56 °C on a Celsius system."""
+    from homeassistant.components.climate import HVACMode  # noqa: PLC0415 - test-local
+    from homeassistant.const import UnitOfTemperature  # noqa: PLC0415 - test-local
+
+    from .conftest import SyntheticClimate  # noqa: PLC0415 - test-local
+
+    celsius = SyntheticClimate("Step C", [HVACMode.HEAT], (5, 30))
+    fahrenheit = SyntheticClimate("Step F", [HVACMode.HEAT], (41, 86))
+    fahrenheit._attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    fahrenheit._attr_target_temperature_step = 1.0
+    celsius._attr_target_temperature_step = 0.5
+    await add(hass, celsius, fahrenheit)
+    result = await create(hass, "Step", "climate.step_c", "climate.step_f")
+    result = dict(await hass.config_entries.flow.async_configure(result["flow_id"], {}))
+    assert result["type"] == "create_entry", result
+    # The coarser of 0.5 °C and 1 °F (0.556 °C).
+    assert result["data"]["capabilities"]["target_temp_step"] == pytest.approx(0.556, abs=0.001)
+
+
 async def test_unavailable_count_is_shown(hass: HomeAssistant) -> None:
     """With every source unavailable, the entity is unavailable."""
     first, second, entity_id = await pair(hass, "Gone")

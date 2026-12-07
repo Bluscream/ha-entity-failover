@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import probatio as vol
+from homeassistant.components.climate.const import ATTR_TARGET_TEMP_STEP
+from homeassistant.components.climate.const import DATA_COMPONENT as CLIMATE_COMPONENT
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -15,6 +17,7 @@ from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN, Pla
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .capabilities import climate_capabilities, light_capabilities
 from .const import (
@@ -32,6 +35,8 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from homeassistant.core import HomeAssistant
 
 _MIN_SOURCES = 2
@@ -101,11 +106,11 @@ def build_data(
     return {
         CONF_SOURCES: references,
         CONF_PLATFORM: platform,
-        CONF_CAPABILITIES: _capabilities(hass, platform, sources),
+        CONF_CAPABILITIES: capabilities_for(hass, platform, sources),
     }
 
 
-def _capabilities(hass: HomeAssistant, platform: str, sources: list[str]) -> dict[str, Any]:
+def capabilities_for(hass: HomeAssistant, platform: str, sources: list[str]) -> dict[str, Any]:
     """Read the shared controls from the sources of the entity's own type."""
     native = [entity_id for entity_id in sources if entity_id.split(".", 1)[0] == platform]
     states = [hass.states.get(entity_id) for entity_id in native]
@@ -114,13 +119,39 @@ def _capabilities(hass: HomeAssistant, platform: str, sources: list[str]) -> dic
     # Their limits are only known while they report; on/off sources need nothing.
     if any(state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) for state in states):
         raise SourceError(_SOURCE_UNAVAILABLE)
-    attributes = [state.attributes for state in states if state is not None]
+    attributes: list[Mapping[str, Any]] = [
+        state.attributes for state in states if state is not None
+    ]
     if platform == Platform.LIGHT:
         return light_capabilities(attributes)
-    capabilities = climate_capabilities(attributes, hass.config.units.temperature_unit)
+    unit = hass.config.units.temperature_unit
+    converted = [
+        _step_in_unit(hass, entity_id, attrs, unit)
+        for entity_id, attrs in zip(native, attributes, strict=True)
+    ]
+    capabilities = climate_capabilities(converted, unit)
     if capabilities is None:
         raise SourceError(_NO_COMMON_MODES)
     return capabilities
+
+
+def _step_in_unit(
+    hass: HomeAssistant, entity_id: str, attributes: Mapping[str, Any], unit: str
+) -> Mapping[str, Any]:
+    """Return *attributes* with the target temperature step in Home Assistant's unit.
+
+    A thermostat's limits appear in Home Assistant's unit, but its step in the
+    thermostat's own: a 1 °F step on a Celsius system is about 0.56 °C.
+    """
+    step = attributes.get(ATTR_TARGET_TEMP_STEP)
+    entity = hass.data[CLIMATE_COMPONENT].get_entity(entity_id) if step else None
+    native = getattr(entity, "native_temperature_unit", None) if entity else None
+    if not step or native is None or native == unit:
+        return attributes
+    converted = TemperatureConverter.convert(
+        float(step), native, unit
+    ) - TemperatureConverter.convert(0.0, native, unit)
+    return {**attributes, ATTR_TARGET_TEMP_STEP: round(abs(converted), 3)}
 
 
 def _sources_selector() -> selector.EntitySelector:

@@ -135,6 +135,27 @@ async def test_device_in_the_first_source_area(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.usefixtures("devices")
+async def test_source_devices_are_linked(hass: HomeAssistant) -> None:
+    """The failover device shares its sources' connections, so they show as linked devices."""
+    # Any loaded entry can own the stand-in source device.
+    await create(hass, "Holder", "light.b", "switch.socket")
+    holder = hass.config_entries.async_entries(DOMAIN)[0]
+    bulb = dr.async_get(hass).async_get_or_create(
+        config_entry_id=holder.entry_id,
+        identifiers={("test", "bulb")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:43")},
+    )
+    er.async_get(hass).async_update_entity("light.a", device_id=bulb.id)
+    await create(hass, "Linked", "light.a", "switch.socket")
+    entry = er.async_get(hass).async_get("light.linked")
+    assert entry is not None
+    assert entry.device_id is not None
+    device = dr.async_get(hass).async_get(entry.device_id)
+    assert device is not None
+    assert (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:43") in device.connections
+
+
+@pytest.mark.usefixtures("devices")
 async def test_reconfigure_changes_the_order(hass: HomeAssistant) -> None:
     """Reconfigure keeps the entity and swaps which source comes first."""
     await create(hass, "Lamp", "light.a", "light.b")

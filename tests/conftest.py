@@ -179,10 +179,10 @@ class SyntheticClimate(Synthetic, ClimateEntity):
 async def add(hass: HomeAssistant, *devices: Synthetic) -> None:
     """Add synthetic devices to their entity components."""
     for device in devices:
-        component = {
-            SyntheticLight: LIGHT_COMPONENT,
-            SyntheticSwitch: SWITCH_COMPONENT,
-            SyntheticClimate: CLIMATE_COMPONENT,
-        }[type(device)]
-        await hass.data[component].async_add_entities([device])
+        if isinstance(device, SyntheticLight):
+            await hass.data[LIGHT_COMPONENT].async_add_entities([device])
+        elif isinstance(device, SyntheticSwitch):
+            await hass.data[SWITCH_COMPONENT].async_add_entities([device])
+        elif isinstance(device, SyntheticClimate):
+            await hass.data[CLIMATE_COMPONENT].async_add_entities([device])
     await hass.async_block_till_done()

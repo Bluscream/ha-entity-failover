@@ -79,10 +79,17 @@ light, input boolean, fan, media player, siren, humidifier) as a later source; t
 those, only on and off get through, without brightness or colour.
 
 **Controls.** A light offers the colour modes and colour temperature range all its light
-sources share; a thermostat the modes and target range all its thermostats share.
+sources share; a thermostat the modes, target range and step all its thermostats share, with
+each thermostat's step converted to Home Assistant's unit. When a source starts reporting or
+changes what it supports, the shared controls are worked out again and the entity reloads.
 
 **Device.** Each failover entity is its own device, named after it and placed in the first
-source's area when it is created.
+source's area when it is created. It shares its sources' hardware connections (MAC and
+Bluetooth addresses), so their devices are listed under **Linked devices** on its page.
+
+**Loops.** A source that leads back to the failover entity itself, such as a group or
+template containing it, fails at once with an explanation instead of waiting for the
+timeout, and the next source is tried.
 
 > [!TIP]
 > For thermostats we recommend [Better Thermostat](https://better-thermostat.org/). It
