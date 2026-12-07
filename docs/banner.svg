@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 400" width="1280" height="400">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f1408"/>
+      <stop offset="1" stop-color="#4a1d06"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="400" rx="28" fill="url(#bg)"/>
+  <!-- Faint rings behind the icon -->
+  <g fill="none" stroke="#f5a524" stroke-width="3" opacity="0.12">
+    <circle cx="230" cy="200" r="170"/>
+    <circle cx="230" cy="200" r="230"/>
+    <circle cx="230" cy="200" r="290"/>
+  </g>
+  <image href="brand/icon.svg" x="90" y="60" width="280" height="280"/>
+  <text x="440" y="170" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="84" font-weight="700" fill="#f2f6f8">Entity Failover</text>
+  <text x="442" y="232" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="36" fill="#f5a524">One entity, several ways to reach the device</text>
+  <text x="442" y="290" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="27" fill="#d6c2b0">Wi-Fi → Bluetooth → socket · local → cloud · tried in order</text>
+</svg>

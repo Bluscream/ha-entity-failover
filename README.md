@@ -1,68 +1,103 @@
-# Entity Failover
+<p align="center">
+  <img src="docs/banner.png" alt="Entity Failover: one entity, several ways to reach the device" width="100%">
+</p>
 
-**One Home Assistant entity, several ways to reach the same device, tried in order.**
+<p align="center">
+  <a href="https://hacs.xyz/docs/faq/custom_repositories/"><img src="https://img.shields.io/badge/Marketplace-custom%20repository-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="Marketplace custom repository"></a>
+  <a href="https://github.com/Bluscream/ha-entity-failover/releases"><img src="https://img.shields.io/github/v/release/Bluscream/ha-entity-failover?include_prereleases&sort=semver" alt="Release"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2026.12%2B-18BCF2?logo=homeassistant&logoColor=white" alt="Home Assistant 2026.12 or newer">
+  <img src="https://img.shields.io/badge/python-3.14-3776AB?logo=python&logoColor=white" alt="Python 3.14">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Bluscream/ha-entity-failover" alt="License MIT"></a>
+  <br>
+  <img src="https://img.shields.io/badge/type-helper-c2410c" alt="Helper">
+  <img src="https://img.shields.io/badge/IoT%20class-calculated-2ea44f" alt="Calculated">
+  <a href="https://docs.astral.sh/ruff/"><img src="https://img.shields.io/badge/lint-ruff%20ALL-D7FF64?logo=ruff&logoColor=black" alt="ruff"></a>
+  <img src="https://img.shields.io/badge/types-mypy%20strict-2A6DB2" alt="mypy strict">
+</p>
 
-A failover entity shows the first of its sources that is available, and sends each
-command to the first source that carries it out. If that source fails, does not answer
-in time, or (optionally) does not reach the commanded state, the next one is tried.
+# <img src="custom_components/entity_failover/brand/icon.png" alt="" width="40" align="top"> Entity Failover
+
+A Home Assistant helper that puts **one entity in front of several ways to reach the same
+device**, tried in order. Your dashboards and automations use the one entity; when the first
+route fails, the next one is used, and you see which one is active.
 
 ```mermaid
 flowchart LR
-    A["Dashboard or automation"] --> F["Desk Lamp (failover light)"]
+    A["Dashboard or automation"] --> F["Desk Lamp"]
     F -->|1| W["Wi-Fi light"]
-    F -. 2: Wi-Fi fails .-> B["Bluetooth light"]
-    F -. 3: both fail, on/off only .-> S["Socket it is plugged into"]
+    F -. "2: Wi-Fi fails" .-> B["Bluetooth light"]
+    F -. "3: both fail, on/off only" .-> S["Socket it is plugged into"]
 ```
 
-Examples:
+## What it is for
 
 | Failover entity | Sources, in order |
 | :--- | :--- |
-| Desk lamp (light) | `light.desk_lamp_wifi` → `light.desk_lamp_bluetooth` → `switch.desk_socket` |
-| Radio (switch) | `media_player.radio` → `switch.radio_socket` |
-| Office thermostat (climate) | `climate.office_lan` → `climate.office_cloud` |
+| A Wi-Fi bulb that can also be reached over Bluetooth ([TP-Link Bluetooth](https://github.com/Bluscream/ha-tplink-ble)) | `light.desk_lamp_wifi` → `light.desk_lamp_bluetooth` |
+| A device in a local and a cloud integration (localtuya and Tuya, say) | `light.ceiling_light_local` → `light.ceiling_light_cloud` |
+| A lamp, with the socket it is plugged into as the last resort | `light.lamp` → `switch.lamp_socket` |
+| A TV or radio, falling back to cutting or restoring its power | `media_player.tv` → `switch.tv_socket` |
+| A thermostat in a local and a cloud integration | `climate.office_lan` → `climate.office_cloud` |
 
 ## How it works
 
-- **Type:** the first source decides the type: a light, a thermostat, or a switch for
-  anything else that switches on and off. A light or switch can use any on/off entity
-  (switch, light, input boolean, fan, media player, siren, humidifier) as a later
-  source; through those only on and off get through, without brightness or colour.
-- **State:** the entity shows the first source that is not unavailable or unknown. Its
-  `active_entity_id` attribute names it, `sources` lists them in order.
-- **Commands:** tried source by source. A source is passed over when it raises an
-  error, does not answer within the **command timeout** (45 s by default, enough for a
-  Bluetooth connection), or, with a **confirmation timeout** set, does not show the new
-  on/off state in time. The last such failover is in the `last_failover` attribute and
-  the log; when every source fails, the error lists each reason.
-- **Controls:** a light offers the colour modes and colour temperature range all its
-  light sources share, a thermostat the modes and target range all its thermostats share.
-- **Device:** each failover entity is its own device, named after it and placed in the
-  first source's area.
+**State.** The entity shows the first source that is not unavailable or unknown. The
+`active_entity_id` attribute names it; `sources` lists them all in order.
+
+**Commands.** Each command goes to the first source that can carry it out. A source is
+passed over when it
+
+- raises an error,
+- does not answer within the **command timeout** (45 s by default, enough for a Bluetooth
+  connection), or
+- with a **confirmation timeout** set, does not show the new on/off state in time; this
+  catches devices that accept a command and do nothing.
+
+The last failover and its reason are in the `last_failover` attribute and the log. When
+every source fails, the error lists each source and why.
+
+**Types.** The first source decides the type: a light, a thermostat, or a switch for
+anything else that turns on and off. A light or switch can use any on/off entity (switch,
+light, input boolean, fan, media player, siren, humidifier) as a later source; through
+those, only on and off get through, without brightness or colour.
+
+**Controls.** A light offers the colour modes and colour temperature range all its light
+sources share; a thermostat the modes and target range all its thermostats share.
+
+**Device.** Each failover entity is its own device, named after it and placed in the first
+source's area when it is created.
 
 > [!TIP]
 > For thermostats we recommend [Better Thermostat](https://better-thermostat.org/). It
-> controls one or more thermostats of a room together with an external temperature
-> sensor and window sensors, and calibrates them. Failover thermostats still work here;
-> the setup points to Better Thermostat before creating one.
+> controls one or more thermostats of a room together with an external temperature sensor
+> and window sensors, and calibrates them. Failover thermostats still work here; the setup
+> points to Better Thermostat before creating one.
 
-## Install
+## Installation
 
 Requires **Home Assistant 2026.12.0** or newer.
 
-Add this repository as a custom repository in the Marketplace (category: integration),
-install **Entity Failover** and restart Home Assistant. Then add it under **Settings →
-Devices & services → Add integration → Entity Failover**: give it a name and choose the
-sources in the order they should be tried.
+1. Add this repository as a custom repository in the Marketplace (category: integration),
+   install **Entity Failover** and restart Home Assistant.
+2. Go to **Settings → Devices & services → Add integration → Entity Failover**, give it a
+   name and choose the sources in the order they should be tried.
 
 Sources of the entity's own type (the lights of a failover light, say) must be available
-while setting it up, so their shared controls can be read; on/off sources may be offline.
+during setup, so their shared controls can be read; on/off sources may be offline.
+
+## Options
+
+| Option | Default | What it does |
+| :--- | :--- | :--- |
+| Command timeout | 45 s | How long a source gets to accept a command before the next one is tried. |
+| Confirmation timeout | 0 (off) | After turning a source on or off, wait this long for it to show the new state, otherwise try the next source. |
+
 Change the sources or their order with **Reconfigure**, the timeouts with **Configure**.
 
 ## Development
 
-Tests run against a real Home Assistant instance, so they check the installed version
-rather than the release the pytest-homeassistant-custom-component harness pins.
+Tests start a real Home Assistant instance, so they check the installed release rather than
+the one the pytest-homeassistant-custom-component harness pins.
 
 ```bash
 python -m pip install homeassistant==2026.12.0 pytest pytest-asyncio ruff mypy
@@ -70,10 +105,17 @@ ruff format --check . && ruff check . && mypy custom_components
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p asyncio
 ```
 
+The icon, logos and banner are drawn as SVG in `docs/`; Home Assistant reads the PNGs from
+`custom_components/entity_failover/brand/`. Re-render them with `resvg` on the PATH:
+
+```bash
+python scripts/render_brand.py
+```
+
 ## Credits
 
 Started as a fork of [Entity Proxy](https://github.com/meshaabi/ha-entity-proxy) by
-meshaabi (MIT), which pairs one preferred and one fallback entity of the same type.
+meshaabi, which pairs one preferred and one fallback entity of the same type.
 
 ## License
 
