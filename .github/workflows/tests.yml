@@ -1,8 +1,10 @@
 name: Tests
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # push:
+  # pull_request:
 
 permissions:
   contents: read
