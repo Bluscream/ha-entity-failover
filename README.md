@@ -36,6 +36,7 @@ flowchart LR
 | A Wi-Fi bulb that can also be reached over Bluetooth ([TP-Link Bluetooth](https://github.com/Bluscream/ha-tplink-ble)) | `light.desk_lamp_wifi` → `light.desk_lamp_bluetooth` |
 | A device in a local and a cloud integration (localtuya and Tuya, say) | `light.ceiling_light_local` → `light.ceiling_light_cloud` |
 | A lamp, with the socket it is plugged into as the last resort | `light.lamp` → `switch.lamp_socket` |
+| A smart bulb behind a relay | `light.ceiling_light_local` → `light.ceiling_light_cloud`, power switch `switch.ceiling_relay` |
 | A TV or radio, falling back to cutting or restoring its power | `media_player.tv` → `switch.tv_socket` |
 | A thermostat in a local and a cloud integration | `climate.office_lan` → `climate.office_cloud` |
 
@@ -83,6 +84,13 @@ sources share; a thermostat the modes, target range and step all its thermostats
 each thermostat's step converted to Home Assistant's unit. When a source starts reporting or
 changes what it supports, the shared controls are worked out again and the entity reloads.
 
+**Power switch.** A device behind a relay or socket gets that as its optional power switch.
+While none of its sources is reachable and the power switch is off, the entity shows the
+device as **off** rather than unavailable. Turning it on switches the power on, waits (30 s
+by default) for a source to come up and then sends the full command there, with brightness
+and colour; if none comes up in time, the device stays on without them. The power switch is
+also the last resort for turning off. Its settings can be changed while the device is off.
+
 **Device.** Each failover entity is its own device, named after it and placed in the first
 source's area when it is created. It shares its sources' hardware connections (MAC and
 Bluetooth addresses), so their devices are listed under **Linked devices** on its page.
@@ -114,6 +122,8 @@ during setup, so their shared controls can be read; on/off sources may be offlin
 | Option | Default | What it does |
 | :--- | :--- | :--- |
 | Sources, in order | as set up | The entities tried for each command, first to last. Drag to reorder. |
+| Power switch | none | A relay or socket in front of the device, see above. |
+| Power-on wait | 30 s | How long a device gets to boot after its power switch is switched on. |
 | Command timeout | 45 s | How long a source gets to accept a command before the next one is tried. |
 | Confirmation timeout | 0 (off) | After turning a source on or off, wait this long for it to show the new state, otherwise try the next source. |
 

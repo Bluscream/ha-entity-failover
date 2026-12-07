@@ -6,7 +6,11 @@
         "description": "Choose the entities that control the same device, in the order they should be tried. The first one decides the type: a light, a switch or a thermostat. A light or switch can end with an on/off-only source, such as the socket the device is plugged into.",
         "data": {
           "name": "Name",
-          "sources": "Sources, in order"
+          "sources": "Sources, in order",
+          "power_switch": "Power switch (optional)"
+        },
+        "data_description": {
+          "power_switch": "A relay or socket in front of the device. While no source is reachable and it is off, the device shows as off; turning on switches it on first, waits for a source to come up and then sends the command there. It is also the last resort for turning off."
         }
       },
       "thermostat": {
@@ -17,7 +21,11 @@
         "title": "Change the sources",
         "description": "Choose the sources in the order they should be tried.",
         "data": {
-          "sources": "Sources, in order"
+          "sources": "Sources, in order",
+          "power_switch": "Power switch (optional)"
+        },
+        "data_description": {
+          "power_switch": "A relay or socket in front of the device. While no source is reachable and it is off, the device shows as off; turning on switches it on first, waits for a source to come up and then sends the command there. It is also the last resort for turning off."
         }
       }
     },
@@ -33,7 +41,9 @@
       "no_common_modes": "The thermostats must have at least one HVAC mode in common.",
       "no_native_source": "Keep at least one source of the entity's own type (a light for a light, a thermostat for a thermostat).",
       "disabled_source": "One of the sources is disabled; enable it or choose another.",
-      "empty_name": "Enter a name."
+      "empty_name": "Enter a name.",
+      "power_invalid": "The power switch must be an existing switch, input boolean or light, and not a failover entity.",
+      "power_is_source": "The power switch cannot also be one of the sources."
     },
     "abort": {
       "reconfigure_successful": "The sources were changed."
@@ -51,19 +61,25 @@
       "source_unavailable": "The sources of the entity's own type must be available, so their shared controls can be read.",
       "no_common_modes": "The thermostats must have at least one HVAC mode in common.",
       "no_native_source": "Keep at least one source of the entity's own type (a light for a light, a thermostat for a thermostat).",
-      "disabled_source": "One of the sources is disabled; enable it or choose another."
+      "disabled_source": "One of the sources is disabled; enable it or choose another.",
+      "power_invalid": "The power switch must be an existing switch, input boolean or light, and not a failover entity.",
+      "power_is_source": "The power switch cannot also be one of the sources."
     },
     "step": {
       "init": {
         "data": {
           "sources": "Sources, in order",
           "command_timeout": "Command timeout",
-          "verify_timeout": "Confirmation timeout"
+          "verify_timeout": "Confirmation timeout",
+          "power_switch": "Power switch (optional)",
+          "power_on_timeout": "Power-on wait"
         },
         "data_description": {
           "sources": "The entities tried for each command, first to last. Drag to reorder.",
           "command_timeout": "How long a source gets to accept a command before the next one is tried. Bluetooth devices can take tens of seconds to connect.",
-          "verify_timeout": "After turning a source on or off, wait this long for it to show the new state; if it does not, try the next source. 0 turns the check off."
+          "verify_timeout": "After turning a source on or off, wait this long for it to show the new state; if it does not, try the next source. 0 turns the check off.",
+          "power_switch": "A relay or socket in front of the device. While no source is reachable and it is off, the device shows as off; turning on switches it on first, waits for a source to come up and then sends the command there. It is also the last resort for turning off.",
+          "power_on_timeout": "After switching the power switch on, how long the device gets to boot and become reachable before the command is given up (the device then stays on without the requested settings)."
         }
       }
     }
@@ -75,8 +91,10 @@
     "all_failed": {
       "message": "Every source failed: {failures}"
     },
-    "loop": { "message": "{entity_id} reached itself through one of its sources (a group or template containing it). Remove it from that source." },
-    "color_temp_out_of_range":{
+    "loop": {
+      "message": "{entity_id} reached itself through one of its sources (a group or template containing it). Remove it from that source."
+    },
+    "color_temp_out_of_range": {
       "message": "The color temperature is outside the range all sources share."
     }
   }

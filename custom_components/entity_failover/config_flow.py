@@ -24,13 +24,17 @@ from .const import (
     CONF_CAPABILITIES,
     CONF_COMMAND_TIMEOUT,
     CONF_PLATFORM,
+    CONF_POWER,
+    CONF_POWER_ON_TIMEOUT,
     CONF_SOURCES,
     CONF_VERIFY_TIMEOUT,
     DEFAULT_COMMAND_TIMEOUT,
+    DEFAULT_POWER_ON_TIMEOUT,
     DEFAULT_VERIFY_TIMEOUT,
     DOMAIN,
     ON_OFF_DOMAINS,
     PLATFORMS,
+    POWER_DOMAINS,
     SOURCE_DOMAINS,
 )
 
@@ -50,6 +54,8 @@ _ALREADY_CONFIGURED = "already_configured"
 _SOURCE_UNAVAILABLE = "source_unavailable"
 _NO_COMMON_MODES = "no_common_modes"
 _NO_NATIVE_SOURCE = "no_native_source"
+_POWER_INVALID = "power_invalid"
+_POWER_IS_SOURCE = "power_is_source"
 _DISABLED_SOURCE = "disabled_source"
 _EMPTY_NAME = "empty_name"
 
@@ -70,8 +76,12 @@ def build_data(
     *,
     platform: str | None = None,
     exclude_entry: str | None = None,
+    power: str | None = None,
 ) -> dict[str, Any]:
-    """Validate the ordered sources and return the entry data; raise SourceError otherwise."""
+    """Validate the ordered sources and return the entry data; raise SourceError otherwise.
+
+    *power* is an optional relay or socket that powers the device.
+    """
     registry = er.async_get(hass)
     resolved = [er.async_resolve_entity_id(registry, entity_id) for entity_id in entity_ids]
     # An ID that is well-formed but names nothing resolves to itself; drop it.
@@ -92,22 +102,76 @@ def build_data(
     if platform != Platform.SWITCH and not any(e.split(".", 1)[0] == platform for e in sources):
         # Without one, a light would silently lose brightness and colour.
         raise SourceError(_NO_NATIVE_SOURCE)
-    references: list[str] = []
-    for entity_id in sources:
-        registered = registry.async_get(entity_id)
-        if registered is not None and registered.platform == DOMAIN:
-            raise SourceError(_FAILOVER_SOURCE)
-        if registered is not None and registered.disabled_by is not None:
-            raise SourceError(_DISABLED_SOURCE)
-        references.append(registered.id if registered else entity_id)
+    references = [_source_reference(registry, entity_id) for entity_id in sources]
+    edited: ConfigEntry | None = None
     for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.entry_id != exclude_entry and entry.data[CONF_SOURCES] == references:
+        if entry.entry_id == exclude_entry:
+            edited = entry
+        elif entry.data[CONF_SOURCES] == references:
             raise SourceError(_ALREADY_CONFIGURED)
-    return {
+    data: dict[str, Any] = {
         CONF_SOURCES: references,
         CONF_PLATFORM: platform,
-        CONF_CAPABILITIES: capabilities_for(hass, platform, sources),
+        CONF_CAPABILITIES: _capabilities_or_known(hass, platform, sources, edited),
     }
+    if power:
+        data[CONF_POWER] = _power_reference(hass, power, sources)
+    return data
+
+
+def _source_reference(registry: er.EntityRegistry, entity_id: str) -> str:
+    """Check one source; return how to store it (its registry ID, which survives renames)."""
+    registered = registry.async_get(entity_id)
+    if registered is None:
+        return entity_id
+    if registered.platform == DOMAIN:
+        raise SourceError(_FAILOVER_SOURCE)
+    if registered.disabled_by is not None:
+        raise SourceError(_DISABLED_SOURCE)
+    return registered.id
+
+
+def _capabilities_or_known(
+    hass: HomeAssistant, platform: str, sources: list[str], edited: ConfigEntry | None
+) -> dict[str, Any]:
+    """Read the shared controls, or keep an edited entry's while its sources are unreachable.
+
+    A device behind a relay that is off is unreachable; changing other
+    settings meanwhile must not need it, as long as its sources stay the same.
+    """
+    try:
+        return capabilities_for(hass, platform, sources)
+    except SourceError as ex:
+        if (
+            str(ex) != _SOURCE_UNAVAILABLE
+            or edited is None
+            or _native(platform, current_sources(hass, edited)) != _native(platform, sources)
+        ):
+            raise
+        known: dict[str, Any] = edited.data[CONF_CAPABILITIES]
+        return known
+
+
+def _native(platform: str, sources: list[str]) -> set[str]:
+    """Return the sources of the entity's own type, the ones its controls come from."""
+    return {entity_id for entity_id in sources if entity_id.split(".", 1)[0] == platform}
+
+
+def _power_reference(hass: HomeAssistant, power: str, sources: list[str]) -> str:
+    """Validate the power switch; return how to store it (its registry ID if it has one)."""
+    registry = er.async_get(hass)
+    entity_id = er.async_resolve_entity_id(registry, power)
+    registered = registry.async_get(entity_id) if entity_id else None
+    if (
+        entity_id is None
+        or (hass.states.get(entity_id) is None and registered is None)
+        or entity_id.split(".", 1)[0] not in POWER_DOMAINS
+        or (registered is not None and registered.platform == DOMAIN)
+    ):
+        raise SourceError(_POWER_INVALID)
+    if entity_id in sources:
+        raise SourceError(_POWER_IS_SOURCE)
+    return registered.id if registered else entity_id
 
 
 def capabilities_for(hass: HomeAssistant, platform: str, sources: list[str]) -> dict[str, Any]:
@@ -181,7 +245,9 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 if not user_input[CONF_NAME].strip():
                     raise SourceError(_EMPTY_NAME)  # noqa: TRY301 - same handling as the others
-                data = build_data(self.hass, user_input[CONF_SOURCES])
+                data = build_data(
+                    self.hass, user_input[CONF_SOURCES], power=user_input.get(CONF_POWER)
+                )
             except SourceError as ex:
                 errors["base"] = str(ex)
             else:
@@ -194,6 +260,7 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_NAME): selector.TextSelector(),
                 vol.Required(CONF_SOURCES): _sources_selector(),
+                vol.Optional(CONF_POWER): _power_selector(),
             }
         )
         return self.async_show_form(
@@ -226,16 +293,22 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
                     user_input[CONF_SOURCES],
                     platform=entry.data[CONF_PLATFORM],
                     exclude_entry=entry.entry_id,
+                    power=user_input.get(CONF_POWER),
                 )
             except SourceError as ex:
                 errors["base"] = str(ex)
             else:
                 return self.async_update_reload_and_abort(entry, data=data)
-        schema = vol.Schema({vol.Required(CONF_SOURCES): _sources_selector()})
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_SOURCES): _sources_selector(),
+                vol.Optional(CONF_POWER): _power_selector(),
+            }
+        )
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
-                schema, user_input or {CONF_SOURCES: current_sources(self.hass, entry)}
+                schema, user_input or _current(self.hass, entry)
             ),
             errors=errors,
         )
@@ -248,6 +321,20 @@ def current_sources(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
     return [entity_id for entity_id in resolved if entity_id]
 
 
+def _current(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    """Return the entry's sources and power switch, as the forms show them."""
+    values: dict[str, Any] = {CONF_SOURCES: current_sources(hass, entry)}
+    if (reference := entry.data.get(CONF_POWER)) and (
+        power := er.async_resolve_entity_id(er.async_get(hass), reference)
+    ):
+        values[CONF_POWER] = power
+    return values
+
+
+def _power_selector() -> selector.EntitySelector:
+    return selector.EntitySelector(selector.EntitySelectorConfig(domain=list(POWER_DOMAINS)))
+
+
 class EntityFailoverOptionsFlow(OptionsFlow):
     """Change the sources and how long each gets before the next one is tried."""
 
@@ -258,12 +345,14 @@ class EntityFailoverOptionsFlow(OptionsFlow):
         if user_input is not None:
             options = dict(user_input)
             sources = options.pop(CONF_SOURCES)
+            power = options.pop(CONF_POWER, None)
             try:
                 data = build_data(
                     self.hass,
                     sources,
                     platform=entry.data[CONF_PLATFORM],
                     exclude_entry=entry.entry_id,
+                    power=power,
                 )
             except SourceError as ex:
                 errors["base"] = str(ex)
@@ -275,6 +364,18 @@ class EntityFailoverOptionsFlow(OptionsFlow):
         schema = vol.Schema(
             {
                 vol.Required(CONF_SOURCES): _sources_selector(),
+                vol.Optional(CONF_POWER): _power_selector(),
+                vol.Required(
+                    CONF_POWER_ON_TIMEOUT, default=DEFAULT_POWER_ON_TIMEOUT
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1,
+                        max=300,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
                 vol.Required(
                     CONF_COMMAND_TIMEOUT, default=DEFAULT_COMMAND_TIMEOUT
                 ): selector.NumberSelector(
@@ -299,10 +400,7 @@ class EntityFailoverOptionsFlow(OptionsFlow):
                 ),
             }
         )
-        suggested = user_input or {
-            **entry.options,
-            CONF_SOURCES: current_sources(self.hass, entry),
-        }
+        suggested = user_input or {**entry.options, **_current(self.hass, entry)}
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(schema, suggested),

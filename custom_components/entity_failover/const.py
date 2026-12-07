@@ -15,6 +15,13 @@ CONF_PLATFORM: Final = "platform"
 CONF_CAPABILITIES: Final = "capabilities"
 CONF_COMMAND_TIMEOUT: Final = "command_timeout"
 CONF_VERIFY_TIMEOUT: Final = "verify_timeout"
+#: A relay or socket that powers the device; off means the device is off.
+CONF_POWER: Final = "power_switch"
+CONF_POWER_ON_TIMEOUT: Final = "power_on_timeout"
+#: Seconds a powered-up device gets to boot and become reachable.
+DEFAULT_POWER_ON_TIMEOUT: Final = 30
+#: Entity types that can be a power switch.
+POWER_DOMAINS: Final = ("switch", "input_boolean", "light")
 
 #: Seconds a source gets to accept a command before the next one is tried.
 #: Bluetooth devices can take tens of seconds to connect.

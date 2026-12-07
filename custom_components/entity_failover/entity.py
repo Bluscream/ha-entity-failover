@@ -38,9 +38,12 @@ from .const import (
     CONF_CAPABILITIES,
     CONF_COMMAND_TIMEOUT,
     CONF_PLATFORM,
+    CONF_POWER,
+    CONF_POWER_ON_TIMEOUT,
     CONF_SOURCES,
     CONF_VERIFY_TIMEOUT,
     DEFAULT_COMMAND_TIMEOUT,
+    DEFAULT_POWER_ON_TIMEOUT,
     DEFAULT_VERIFY_TIMEOUT,
     DOMAIN,
     ON_OFF_DOMAINS,
@@ -141,6 +144,12 @@ class FailoverEntity(Entity):
             entry.options.get(CONF_COMMAND_TIMEOUT, DEFAULT_COMMAND_TIMEOUT)
         )
         self._verify_timeout = float(entry.options.get(CONF_VERIFY_TIMEOUT, DEFAULT_VERIFY_TIMEOUT))
+        self._power_reference: str | None = entry.data.get(CONF_POWER)
+        self._power_on_timeout = float(
+            entry.options.get(CONF_POWER_ON_TIMEOUT, DEFAULT_POWER_ON_TIMEOUT)
+        )
+        #: The relay or socket that powers the device, if any.
+        self._power: str | None = None
         self._sources: tuple[str, ...] = ()
         self._unsubscribe: CALLBACK_TYPE | None = None
         self._command_lock = asyncio.Lock()
@@ -187,11 +196,15 @@ class FailoverEntity(Entity):
             if not self._is_suspect(entity_id):
                 return state
             fallback = fallback or state
+        if fallback is None and self._power is not None:
+            # No source reachable: the device's power tells whether it is on;
+            # behind a relay that is off, it is off rather than unavailable.
+            return self._shown(self._power)
         return fallback
 
     @property
     def available(self) -> bool:
-        """Return whether any source has a state."""
+        """Return whether any source, or the power switch, has a state."""
         return self.active_state is not None
 
     @property
@@ -202,6 +215,8 @@ class FailoverEntity(Entity):
             "active_entity_id": state.entity_id if state else None,
             "sources": list(self._sources),
         }
+        if self._power is not None:
+            attributes["power_switch"] = self._power
         if self._last_failover is not None:
             attributes["last_failover"] = self._last_failover
         return attributes
@@ -250,22 +265,30 @@ class FailoverEntity(Entity):
             # Never follow another failover entity: that could loop.
             if registered is None or registered.platform != DOMAIN:
                 sources.append(entity_id)
-        if self._sources == tuple(sources) and self._unsubscribe is not None:
+        power = (
+            er.async_resolve_entity_id(registry, self._power_reference)
+            if self._power_reference
+            else None
+        )
+        if (
+            self._sources == tuple(sources)
+            and self._power == power
+            and self._unsubscribe is not None
+        ):
             return False
         self._unbind_sources()
         self._sources = tuple(sources)
-        self._unsubscribe = async_track_state_change_event(
-            self.hass, self._sources, self._source_changed
-        )
+        self._power = power
+        tracked = [*self._sources, *([power] if power else [])]
+        self._unsubscribe = async_track_state_change_event(self.hass, tracked, self._source_changed)
         return True
 
     @callback
     def _registry_changed(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
         data = event.data
+        watched = {*self._sources, *self._references, self._power, self._power_reference}
         if data["action"] == "update" and not (
-            data["entity_id"] in self._sources
-            or data.get("old_entity_id") in self._sources
-            or data["entity_id"] in self._references
+            data["entity_id"] in watched or data.get("old_entity_id") in watched
         ):
             return
         if self._bind_sources():
@@ -350,10 +373,17 @@ class FailoverEntity(Entity):
                 data = {k: v for k, v in data.items() if k in _OFF_KEYS}
             else:
                 service = SERVICE_TURN_ON
+        if service == SERVICE_TURN_ON and not await self._async_power_up(context):
+            # Powered on, but no source came up in time: the device is on,
+            # without the requested settings.
+            return
         failures: list[str] = []
         timed_out = False
         ordered = [e for e in self._sources if not self._is_suspect(e)]
         ordered += [e for e in self._sources if e not in ordered]
+        if self._power is not None and self._power not in ordered:
+            # The power switch is the last resort: it switches the device hard.
+            ordered.append(self._power)
         for entity_id in ordered:
             if not self._commandable(entity_id):
                 continue
@@ -379,6 +409,50 @@ class FailoverEntity(Entity):
             translation_key="all_failed",
             translation_placeholders={"failures": "; ".join(failures)},
         )
+
+    async def _async_power_up(self, context: Context | None) -> bool:
+        """Switch the power on if it is off and no source is reachable; wait for one.
+
+        Return whether a source is reachable afterwards (or the power did not
+        need switching), so the command can go to it with all its settings.
+        """
+        power = self._power
+        if power is None or any(self._commandable(e) for e in self._sources):
+            return True
+        state = self.hass.states.get(power)
+        if state is None or state.state != "off":
+            return True
+        _LOGGER.debug("%s: switching on %s and waiting for the device", self.entity_id, power)
+        await self.hass.services.async_call(
+            power.split(".", 1)[0],
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: power},
+            blocking=True,
+            context=context,
+        )
+        came_up = asyncio.Event()
+
+        @callback
+        def _check(_event: Event[EventStateChangedData] | None = None) -> None:
+            if any(self._commandable(e) for e in self._sources):
+                came_up.set()
+
+        unsubscribe = async_track_state_change_event(self.hass, list(self._sources), _check)
+        try:
+            _check()
+            async with asyncio.timeout(self._power_on_timeout):
+                await came_up.wait()
+        except TimeoutError:
+            _LOGGER.info(
+                "%s: no source came up within %g s of switching on %s",
+                self.entity_id,
+                self._power_on_timeout,
+                power,
+            )
+            return False
+        finally:
+            unsubscribe()
+        return True
 
     async def _async_call(
         self,
