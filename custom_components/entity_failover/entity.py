@@ -59,6 +59,9 @@ _LOGGER = logging.getLogger(__name__)
 #: States that say nothing about the device; such a source is not shown.
 _NO_STATE: Final = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 _POWER_SERVICES: Final = (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE)
+#: LightEntityFeature.TRANSITION, without importing the light platform here.
+_TRANSITION: Final = 32
+ATTR_TRANSITION: Final = "transition"
 #: The only light settings turning off takes.
 _OFF_KEYS: Final = frozenset({"transition", "flash"})
 #: Media player states that mean the device is on (as Home Assistant's groups count them).
@@ -87,18 +90,31 @@ class SourceFailedError(HomeAssistantError):
 
 
 def translate(
-    platform: str, entity_id: str, service: str, data: Mapping[str, Any]
+    platform: str,
+    entity_id: str,
+    service: str,
+    data: Mapping[str, Any],
+    state: State | None = None,
 ) -> tuple[str, str, dict[str, Any]] | None:
     """Return the call that carries out *service* on *entity_id*, or None if it cannot.
 
-    A source of the failover entity's own type gets the command as it is. Any
-    other source can only switch on and off: a light routed to its socket
-    loses brightness and colour, a thermostat command has no such route.
+    A source of the failover entity's own type gets the command as it is,
+    except a transition it does not support. Any other source can only switch
+    on and off: a light routed to its socket loses brightness and colour, a
+    thermostat command has no such route.
     """
     domain = entity_id.split(".", 1)[0]
     if domain == platform:
         # The failover entity's own target must not travel along.
-        return domain, service, {k: v for k, v in data.items() if k != ATTR_ENTITY_ID}
+        sent = {k: v for k, v in data.items() if k != ATTR_ENTITY_ID}
+        if (
+            domain == "light"
+            and ATTR_TRANSITION in sent
+            and state is not None
+            and not int(state.attributes.get("supported_features", 0)) & _TRANSITION
+        ):
+            del sent[ATTR_TRANSITION]
+        return domain, service, sent
     if service in _POWER_SERVICES and domain in ON_OFF_DOMAINS:
         return domain, service, {}
     return None
@@ -387,7 +403,9 @@ class FailoverEntity(Entity):
         for entity_id in ordered:
             if not self._commandable(entity_id):
                 continue
-            call = translate(self._platform, entity_id, service, data)
+            call = translate(
+                self._platform, entity_id, service, data, self.hass.states.get(entity_id)
+            )
             if call is None:
                 continue
             try:

@@ -45,10 +45,12 @@ def light_capabilities(lights: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         dimmable = bool(mode_sets) and all(brightness_supported(m) for m in mode_sets)
         modes.append(ColorMode.BRIGHTNESS if dimmable else ColorMode.ONOFF)
     caps["supported_color_modes"] = [str(mode) for mode in modes]
-    features = LightEntityFeature.TRANSITION if lights else LightEntityFeature(0)
+    # Transitions are offered if any light has them: a source without them
+    # gets the command without the transition, rather than nobody getting it.
+    features = LightEntityFeature(0)
     for light in lights:
-        features &= LightEntityFeature(light.get("supported_features", 0))
-    caps["supported_features"] = int(features)
+        features |= LightEntityFeature(light.get("supported_features", 0))
+    caps["supported_features"] = int(features & LightEntityFeature.TRANSITION)
     return caps
 
 

@@ -118,6 +118,29 @@ async def test_failed_command_moves_on(
     assert "Lamp Wifi failed" in failover["reason"]
 
 
+async def test_transition_if_any_light_has_it(hass: HomeAssistant) -> None:
+    """Regression: one source without transitions hid them for all.
+
+    The source that has them gets the transition; one without gets the
+    command without it.
+    """
+    from homeassistant.components.light import LightEntityFeature  # noqa: PLC0415 - test-local
+
+    wifi = SyntheticLight("Fade Wifi", COLOR)
+    wifi._attr_supported_features = LightEntityFeature.TRANSITION
+    bluetooth = SyntheticLight("Fade Bluetooth", COLOR)
+    await add(hass, wifi, bluetooth)
+    result = await create(hass, "Fade", "light.fade_wifi", "light.fade_bluetooth")
+    assert result["type"] == "create_entry", result
+    features = hass.states.get("light.fade").attributes["supported_features"]
+    assert features & LightEntityFeature.TRANSITION
+    await call(hass, "turn_on", "light.fade", brightness=40, transition=3)
+    assert wifi.calls[-1][1]["transition"] == 3
+    wifi.mode = "fail"
+    await call(hass, "turn_on", "light.fade", brightness=50, transition=3)
+    assert bluetooth.calls == [("on", {"brightness": 50})]
+
+
 async def test_socket_is_the_last_resort(
     hass: HomeAssistant, lamp: tuple[SyntheticLight, SyntheticLight, SyntheticSwitch]
 ) -> None:

@@ -7,5 +7,5 @@
   "integration_type": "helper",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/Bluscream/ha-entity-failover/issues",
-  "version": "0.4.0"
+  "version": "0.4.1"
 }
