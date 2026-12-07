@@ -1,0 +1,57 @@
+"""Entity Failover: one entity backed by several, tried in order.
+
+A failover entity shows the first of its sources that is available, and
+sends each command to the first source that carries it out. A light can end
+with the socket it is plugged into, a Wi-Fi bulb can fall back to its
+Bluetooth twin.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from .const import CONF_PLATFORM, CONF_SOURCES, DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Create the entry's device and set up its entity."""
+    devices = dr.async_get(hass)
+    identifier = (DOMAIN, entry.entry_id)
+    is_new = devices.async_get_device_by_identifier(identifier, entry.entry_id) is None
+    device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={identifier},
+        name=entry.title,
+        manufacturer="Entity Failover",
+        model=f"Failover {entry.data[CONF_PLATFORM]}",
+    )
+    # Start in the first source's area; afterwards the area is the user's to change.
+    if is_new and (area_id := _first_source_area(hass, entry)) is not None:
+        devices.async_update_device(device.id, area_id=area_id)
+    await hass.config_entries.async_forward_entry_setups(entry, [entry.data[CONF_PLATFORM]])
+    return True
+
+
+def _first_source_area(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """Return the area of the first source, or of its device."""
+    entities = er.async_get(hass)
+    entity_id = er.async_resolve_entity_id(entities, entry.data[CONF_SOURCES][0])
+    registered = entities.async_get(entity_id) if entity_id else None
+    if registered is None:
+        return None
+    if registered.area_id is not None:
+        return registered.area_id
+    device = dr.async_get(hass).async_get(registered.device_id) if registered.device_id else None
+    return device.area_id if device else None
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload the entity and its state subscriptions."""
+    return await hass.config_entries.async_unload_platforms(entry, [entry.data[CONF_PLATFORM]])

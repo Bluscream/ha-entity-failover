@@ -1,0 +1,11 @@
+{
+  "domain": "entity_failover",
+  "name": "Entity Failover",
+  "codeowners": ["@Bluscream"],
+  "config_flow": true,
+  "documentation": "https://github.com/Bluscream/ha-entity-failover",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Bluscream/ha-entity-failover/issues",
+  "version": "0.1.0"
+}

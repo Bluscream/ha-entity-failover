@@ -1,4 +1,4 @@
 {
-  "name": "Entity Proxy",
-  "homeassistant": "2026.11.3"
+  "name": "Entity Failover",
+  "homeassistant": "2026.12.0"
 }

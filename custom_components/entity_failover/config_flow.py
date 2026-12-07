@@ -1,0 +1,225 @@
+"""Set up a failover entity from an ordered list of sources."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import probatio as vol
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
+from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN, Platform
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import selector
+
+from .capabilities import climate_capabilities, light_capabilities
+from .const import (
+    CONF_CAPABILITIES,
+    CONF_COMMAND_TIMEOUT,
+    CONF_PLATFORM,
+    CONF_SOURCES,
+    CONF_VERIFY_TIMEOUT,
+    DEFAULT_COMMAND_TIMEOUT,
+    DEFAULT_VERIFY_TIMEOUT,
+    DOMAIN,
+    ON_OFF_DOMAINS,
+    PLATFORMS,
+    SOURCE_DOMAINS,
+)
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+_MIN_SOURCES = 2
+_ALL_SOURCE_DOMAINS = sorted(ON_OFF_DOMAINS | {"climate"})
+#: Error keys, see strings.json.
+_TOO_FEW_SOURCES = "too_few_sources"
+_SAME_SOURCE = "same_source"
+_FAILOVER_SOURCE = "failover_source"
+_ALREADY_CONFIGURED = "already_configured"
+_SOURCE_UNAVAILABLE = "source_unavailable"
+_NO_COMMON_MODES = "no_common_modes"
+
+
+class SourceError(Exception):
+    """The chosen sources cannot form a failover entity; the message is the error key."""
+
+
+def platform_for(first_source: str) -> str:
+    """Return the failover entity's type: that of the first source, or switch for other on/off types."""
+    domain = first_source.split(".", 1)[0]
+    return domain if domain in PLATFORMS else Platform.SWITCH
+
+
+def build_data(
+    hass: HomeAssistant,
+    entity_ids: list[str],
+    *,
+    platform: str | None = None,
+    exclude_entry: str | None = None,
+) -> dict[str, Any]:
+    """Validate the ordered sources and return the entry data; raise SourceError otherwise."""
+    registry = er.async_get(hass)
+    resolved = [er.async_resolve_entity_id(registry, entity_id) for entity_id in entity_ids]
+    # An ID that is well-formed but names nothing resolves to itself; drop it.
+    sources = [
+        entity_id
+        for entity_id in resolved
+        if entity_id is not None
+        and (hass.states.get(entity_id) is not None or registry.async_get(entity_id) is not None)
+    ]
+    if len(sources) != len(entity_ids) or len(sources) < _MIN_SOURCES:
+        raise SourceError(_TOO_FEW_SOURCES)
+    if len(set(sources)) != len(sources):
+        raise SourceError(_SAME_SOURCE)
+    platform = platform or platform_for(sources[0])
+    if any(entity_id.split(".", 1)[0] not in SOURCE_DOMAINS[platform] for entity_id in sources):
+        msg = f"wrong_type_{platform}"
+        raise SourceError(msg)
+    references: list[str] = []
+    for entity_id in sources:
+        registered = registry.async_get(entity_id)
+        if registered is not None and registered.platform == DOMAIN:
+            raise SourceError(_FAILOVER_SOURCE)
+        references.append(registered.id if registered else entity_id)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.entry_id != exclude_entry and entry.data[CONF_SOURCES] == references:
+            raise SourceError(_ALREADY_CONFIGURED)
+    return {
+        CONF_SOURCES: references,
+        CONF_PLATFORM: platform,
+        CONF_CAPABILITIES: _capabilities(hass, platform, sources),
+    }
+
+
+def _capabilities(hass: HomeAssistant, platform: str, sources: list[str]) -> dict[str, Any]:
+    """Read the shared controls from the sources of the entity's own type."""
+    native = [entity_id for entity_id in sources if entity_id.split(".", 1)[0] == platform]
+    states = [hass.states.get(entity_id) for entity_id in native]
+    if platform == Platform.SWITCH:
+        return {}
+    # Their limits are only known while they report; on/off sources need nothing.
+    if any(state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) for state in states):
+        raise SourceError(_SOURCE_UNAVAILABLE)
+    attributes = [state.attributes for state in states if state is not None]
+    if platform == Platform.LIGHT:
+        return light_capabilities(attributes)
+    capabilities = climate_capabilities(attributes, hass.config.units.temperature_unit)
+    if capabilities is None:
+        raise SourceError(_NO_COMMON_MODES)
+    return capabilities
+
+
+def _sources_selector() -> selector.EntitySelector:
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(domain=_ALL_SOURCE_DOMAINS, multiple=True, reorder=True)
+    )
+
+
+class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Choose a name and the sources in the order they are tried."""
+
+    VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> EntityFailoverOptionsFlow:  # noqa: ARG004 - HA signature
+        """Return the timeouts flow."""
+        return EntityFailoverOptionsFlow()
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Create a failover entity."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                data = build_data(self.hass, user_input[CONF_SOURCES])
+            except SourceError as ex:
+                errors["base"] = str(ex)
+            else:
+                return self.async_create_entry(title=user_input[CONF_NAME], data=data)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_NAME): selector.TextSelector(),
+                vol.Required(CONF_SOURCES): _sources_selector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the sources; the entity and its type stay."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                data = build_data(
+                    self.hass,
+                    user_input[CONF_SOURCES],
+                    platform=entry.data[CONF_PLATFORM],
+                    exclude_entry=entry.entry_id,
+                )
+            except SourceError as ex:
+                errors["base"] = str(ex)
+            else:
+                return self.async_update_reload_and_abort(entry, data=data)
+        registry = er.async_get(self.hass)
+        current = [
+            er.async_resolve_entity_id(registry, reference)
+            for reference in entry.data[CONF_SOURCES]
+        ]
+        schema = vol.Schema({vol.Required(CONF_SOURCES): _sources_selector()})
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                schema, user_input or {CONF_SOURCES: [e for e in current if e]}
+            ),
+            errors=errors,
+        )
+
+
+class EntityFailoverOptionsFlow(OptionsFlowWithReload):
+    """Set how long a source gets before the next one is tried."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the timeouts."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_COMMAND_TIMEOUT, default=DEFAULT_COMMAND_TIMEOUT
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1,
+                        max=300,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_VERIFY_TIMEOUT, default=DEFAULT_VERIFY_TIMEOUT
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=300,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options),
+        )
