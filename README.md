@@ -40,6 +40,12 @@ Examples:
 - **Device:** each failover entity is its own device, named after it and placed in the
   first source's area.
 
+> [!TIP]
+> For thermostats we recommend [Better Thermostat](https://better-thermostat.org/). It
+> controls one or more thermostats of a room together with an external temperature
+> sensor and window sensors, and calibrates them. Failover thermostats still work here;
+> the setup points to Better Thermostat before creating one.
+
 ## Install
 
 Requires **Home Assistant 2026.12.0** or newer.

@@ -9,6 +9,10 @@
           "sources": "Sources, in order"
         }
       },
+      "thermostat": {
+        "title": "Consider Better Thermostat",
+        "description": "Thermostats work here, but we recommend [Better Thermostat]({better_thermostat}) for them. It controls one or more thermostats of a room together with an external temperature sensor and window sensors, and calibrates them.\n\nSubmit to create the failover thermostat anyway."
+      },
       "reconfigure": {
         "title": "Change the sources",
         "description": "Choose the sources in the order they should be tried.",

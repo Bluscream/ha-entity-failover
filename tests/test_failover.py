@@ -203,6 +203,13 @@ async def test_thermostat(hass: HomeAssistant) -> None:
     cloud = SyntheticClimate("Office Cloud", [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL], (10, 25))
     await add(hass, lan, cloud)
     result = await create(hass, "Office", "climate.office_lan", "climate.office_cloud")
+    # Thermostats get a pointer to Better Thermostat before the entry is created.
+    assert (result["type"], result["step_id"]) == ("form", "thermostat"), result
+    assert result["description_placeholders"] == {
+        "better_thermostat": "https://better-thermostat.org/"
+    }
+    result = dict(await hass.config_entries.flow.async_configure(result["flow_id"], {}))
+    await hass.async_block_till_done()
     assert result["type"] == "create_entry", result
     state = hass.states.get("climate.office")
     assert state.attributes["hvac_modes"] == [HVACMode.OFF, HVACMode.HEAT]

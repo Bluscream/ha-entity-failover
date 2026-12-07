@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _MIN_SOURCES = 2
+BETTER_THERMOSTAT_URL = "https://better-thermostat.org/"
 _ALL_SOURCE_DOMAINS = sorted(ON_OFF_DOMAINS | {"climate"})
 #: Error keys, see strings.json.
 _TOO_FEW_SOURCES = "too_few_sources"
@@ -125,6 +126,9 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    _title: str
+    _data: dict[str, Any]
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> EntityFailoverOptionsFlow:  # noqa: ARG004 - HA signature
@@ -140,7 +144,11 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
             except SourceError as ex:
                 errors["base"] = str(ex)
             else:
-                return self.async_create_entry(title=user_input[CONF_NAME], data=data)
+                self._title = user_input[CONF_NAME]
+                self._data = data
+                if data[CONF_PLATFORM] == Platform.CLIMATE:
+                    return await self.async_step_thermostat()
+                return self.async_create_entry(title=self._title, data=data)
         schema = vol.Schema(
             {
                 vol.Required(CONF_NAME): selector.TextSelector(),
@@ -151,6 +159,17 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
             errors=errors,
+        )
+
+    async def async_step_thermostat(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Point to Better Thermostat, which suits most thermostat setups better."""
+        if user_input is not None:
+            return self.async_create_entry(title=self._title, data=self._data)
+        return self.async_show_form(
+            step_id="thermostat",
+            description_placeholders={"better_thermostat": BETTER_THERMOSTAT_URL},
         )
 
     async def async_step_reconfigure(
