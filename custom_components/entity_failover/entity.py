@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.const import (
@@ -11,11 +13,18 @@ from homeassistant.const import (
     SERVICE_TOGGLE,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
-    STATE_OFF,
+    STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, State, callback
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Context,
+    Event,
+    EventStateChangedData,
+    State,
+    callback,
+)
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -41,8 +50,15 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-_UNUSABLE: Final = (STATE_UNAVAILABLE, STATE_UNKNOWN)
-_ON_OFF_SERVICES: Final = (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE)
+#: States that say nothing about the device; such a source is not shown.
+_NO_STATE: Final = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+_POWER_SERVICES: Final = (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE)
+#: The only light settings turning off takes.
+_OFF_KEYS: Final = frozenset({"transition", "flash"})
+#: Media player states that mean the device is on (as Home Assistant's groups count them).
+_MEDIA_ON: Final = frozenset({"on", "playing", "paused", "idle", "buffering"})
+#: Seconds a source that failed a command is passed over, unless it changes state first.
+SUSPECT_COOLDOWN: Final = 300.0
 
 
 class SourceFailedError(HomeAssistantError):
@@ -62,14 +78,25 @@ def translate(
     if domain == platform:
         # The failover entity's own target must not travel along.
         return domain, service, {k: v for k, v in data.items() if k != ATTR_ENTITY_ID}
-    if service in _ON_OFF_SERVICES and domain in ON_OFF_DOMAINS:
+    if service in _POWER_SERVICES and domain in ON_OFF_DOMAINS:
         return domain, service, {}
     return None
 
 
 def is_on(state: State) -> bool:
-    """Return whether an on/off-like source is on (a media player that plays counts)."""
-    return state.state != STATE_OFF
+    """Return whether an on/off-like source is on; for media players, any active state."""
+    if state.domain == "media_player":
+        return state.state in _MEDIA_ON
+    return state.state == STATE_ON
+
+
+@dataclass
+class _Guard:
+    """Keeps the commanded power state while a timed-out source may still act late."""
+
+    on: bool
+    winner: str
+    until: float
 
 
 class FailoverEntity(Entity):
@@ -98,31 +125,54 @@ class FailoverEntity(Entity):
         self._sources: tuple[str, ...] = ()
         self._unsubscribe: CALLBACK_TYPE | None = None
         self._command_lock = asyncio.Lock()
+        self._command_task: asyncio.Task[Any] | None = None
+        #: Bumped by every power command; a queued older one is then skipped.
+        self._power_seq = 0
+        #: Sources that failed a command, with the time until they are trusted again.
+        self._suspects: dict[str, float] = {}
+        self._guard: _Guard | None = None
         self._last_failover: dict[str, str] | None = None
 
     # State
 
-    def _usable(self, entity_id: str) -> State | None:
+    def _shown(self, entity_id: str) -> State | None:
+        """Return the state of a source that says something about the device."""
         state = self.hass.states.get(entity_id)
-        return state if state is not None and state.state not in _UNUSABLE else None
+        return state if state is not None and state.state not in _NO_STATE else None
+
+    def _commandable(self, entity_id: str) -> bool:
+        """Return whether a source can take commands; ``unknown`` ones can (optimistic ones)."""
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state != STATE_UNAVAILABLE
+
+    def _is_suspect(self, entity_id: str) -> bool:
+        until = self._suspects.get(entity_id)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            del self._suspects[entity_id]
+            return False
+        return True
 
     @property
     def active_state(self) -> State | None:
-        """Return the state of the first usable source."""
-        for entity_id in self._sources:
-            if (state := self._usable(entity_id)) is not None:
-                return state
-        return None
+        """Return the first trusted source that has a state, else the first with a state.
 
-    @property
-    def active_is_native(self) -> bool:
-        """Return whether the active source is of this entity's own type."""
-        state = self.active_state
-        return state is not None and state.domain == self._platform
+        A source that just failed a command is passed over: its state is
+        likely stale while another source is doing the work.
+        """
+        fallback: State | None = None
+        for entity_id in self._sources:
+            if (state := self._shown(entity_id)) is None:
+                continue
+            if not self._is_suspect(entity_id):
+                return state
+            fallback = fallback or state
+        return fallback
 
     @property
     def available(self) -> bool:
-        """Return whether any source is usable."""
+        """Return whether any source has a state."""
         return self.active_state is not None
 
     @property
@@ -155,6 +205,12 @@ class FailoverEntity(Entity):
             self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed)
         )
 
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop a command still running, so it cannot act after a newer entity took over."""
+        if self._command_task is not None and not self._command_task.done():
+            self._command_task.cancel()
+        await super().async_will_remove_from_hass()
+
     @callback
     def _unbind_sources(self) -> None:
         if self._unsubscribe:
@@ -184,12 +240,25 @@ class FailoverEntity(Entity):
         return True
 
     @callback
-    def _registry_changed(self, _event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+    def _registry_changed(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        data = event.data
+        if data["action"] == "update" and not (
+            data["entity_id"] in self._sources
+            or data.get("old_entity_id") in self._sources
+            or data["entity_id"] in self._references
+        ):
+            return
         if self._bind_sources():
             self.async_write_ha_state()
 
     @callback
-    def _source_changed(self, _event: Event[EventStateChangedData]) -> None:
+    def _source_changed(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        entity_id = event.data["entity_id"]
+        if new is not None and (old is None or old.state != new.state):
+            # A source whose state moves is alive again.
+            self._suspects.pop(entity_id, None)
+        self._check_guard(entity_id, new)
         self.async_write_ha_state()
 
     # Commands
@@ -197,27 +266,62 @@ class FailoverEntity(Entity):
     async def async_forward(self, service: str, data: Mapping[str, Any] | None = None) -> None:
         """Run *service* on the first source that carries it out.
 
-        Sources are tried in order, skipping unusable ones and those that
-        cannot carry the command. A source that raises, does not answer within
-        the command timeout, or (with a verify timeout) does not reach the
-        commanded on/off state, is passed over for the next one.
+        Trusted sources are tried in order, then those that failed recently.
+        A source is passed over when it is unavailable, cannot carry the
+        command, raises, does not answer within the command timeout, or (with
+        a confirmation timeout) does not reach the commanded on/off state. A
+        power command waiting behind another is dropped once a newer power
+        command arrives.
         """
+        # Captured now: a state write during a long failover may reset it.
+        context = self._context
+        power = service in _POWER_SERVICES
+        if power:
+            self._power_seq += 1
+        seq = self._power_seq
         async with self._command_lock:
-            failures: list[str] = []
-            for entity_id in self._sources:
-                if self._usable(entity_id) is None:
-                    continue
-                call = translate(self._platform, entity_id, service, data or {})
-                if call is None:
-                    continue
-                try:
-                    await self._async_call(entity_id, *call)
-                except Exception as ex:  # noqa: BLE001 - any failure moves on to the next source
-                    reason = str(ex) or type(ex).__name__
-                    failures.append(f"{entity_id}: {reason}")
-                    self._record_failover(entity_id, reason)
-                    continue
+            if power and seq != self._power_seq:
+                _LOGGER.debug("%s: %s superseded by a newer command", self.entity_id, service)
                 return
+            self._command_task = asyncio.current_task()
+            try:
+                await self._async_run(service, data or {}, context)
+            finally:
+                self._command_task = None
+
+    async def _async_run(
+        self, service: str, data: Mapping[str, Any], context: Context | None
+    ) -> None:
+        if service == SERVICE_TOGGLE:
+            # Resolved under the lock, against the state the earlier command left.
+            state = self.active_state
+            if state is not None and is_on(state):
+                service = SERVICE_TURN_OFF
+                data = {k: v for k, v in data.items() if k in _OFF_KEYS}
+            else:
+                service = SERVICE_TURN_ON
+        failures: list[str] = []
+        timed_out = False
+        ordered = [e for e in self._sources if not self._is_suspect(e)]
+        ordered += [e for e in self._sources if e not in ordered]
+        for entity_id in ordered:
+            if not self._commandable(entity_id):
+                continue
+            call = translate(self._platform, entity_id, service, data)
+            if call is None:
+                continue
+            try:
+                await self._async_call(entity_id, *call, context=context)
+            except Exception as ex:  # noqa: BLE001 - any failure moves on to the next source
+                timed_out = timed_out or isinstance(ex, TimeoutError)
+                reason = str(ex) or type(ex).__name__
+                failures.append(f"{entity_id}: {reason}")
+                self._suspects[entity_id] = time.monotonic() + SUSPECT_COOLDOWN
+                self._record_failover(entity_id, reason)
+                continue
+            self._suspects.pop(entity_id, None)
+            self._after_success(entity_id, call, data, timed_out=timed_out)
+            return
         if not failures:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_source")
         raise HomeAssistantError(
@@ -227,19 +331,46 @@ class FailoverEntity(Entity):
         )
 
     async def _async_call(
-        self, entity_id: str, domain: str, service: str, data: dict[str, Any]
+        self,
+        entity_id: str,
+        domain: str,
+        service: str,
+        data: dict[str, Any],
+        *,
+        context: Context | None,
     ) -> None:
-        wanted = _wanted_state(service, self.hass.states.get(entity_id))
-        async with asyncio.timeout(self._command_timeout):
-            await self.hass.services.async_call(
-                domain,
-                service,
-                {**data, ATTR_ENTITY_ID: entity_id},
-                blocking=True,
-                context=self._context,
-            )
+        wanted = _wanted_state(service)
+        # Only a state reached during the call shows the call worked.
+        already = wanted is not None and self._reached(entity_id, on=wanted)
+        try:
+            async with asyncio.timeout(self._command_timeout):
+                await self.hass.services.async_call(
+                    domain,
+                    service,
+                    {**data, ATTR_ENTITY_ID: entity_id},
+                    blocking=True,
+                    context=context,
+                )
+        except TimeoutError:
+            # The timeout also covers the refresh a polling source does after
+            # the command; if the source already shows the result, it worked.
+            if wanted is None or already or not self._reached(entity_id, on=wanted):
+                raise
         if wanted is not None and self._verify_timeout > 0:
             await self._async_wait_for(entity_id, on=wanted)
+
+    def _reached(self, entity_id: str, *, on: bool) -> bool:
+        """Return whether the source shows the commanded on/off state.
+
+        A device switched off may drop out entirely (a TV losing its network),
+        so ``unavailable`` counts as off.
+        """
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return False
+        if state.state == STATE_UNAVAILABLE:
+            return not on
+        return state.state != STATE_UNKNOWN and is_on(state) == on
 
     async def _async_wait_for(self, entity_id: str, *, on: bool) -> None:
         """Wait until *entity_id* is on (or off); raise if it is not in time."""
@@ -247,8 +378,7 @@ class FailoverEntity(Entity):
 
         @callback
         def _check(_event: Event[EventStateChangedData] | None = None) -> None:
-            state = self.hass.states.get(entity_id)
-            if state is not None and state.state not in _UNUSABLE and is_on(state) == on:
+            if self._reached(entity_id, on=on):
                 reached.set()
 
         unsubscribe = async_track_state_change_event(self.hass, entity_id, _check)
@@ -263,6 +393,58 @@ class FailoverEntity(Entity):
             unsubscribe()
 
     @callback
+    def _after_success(
+        self,
+        entity_id: str,
+        call: tuple[str, str, dict[str, Any]],
+        requested: Mapping[str, Any],
+        *,
+        timed_out: bool,
+    ) -> None:
+        """Note what the successful route did, and guard against late acts of timed-out ones."""
+        _domain, service, sent = call
+        wanted = _wanted_state(service)
+        dropped = {k for k in requested if k != ATTR_ENTITY_ID} - set(sent)
+        if dropped:
+            _LOGGER.info(
+                "%s: %s can only switch on and off; %s not applied",
+                self.entity_id,
+                entity_id,
+                ", ".join(sorted(dropped)),
+            )
+        # A source that timed out may still carry out its command later (a
+        # sync integration's thread cannot be cancelled). For a while, put the
+        # commanded power state back if the device flips away from it.
+        self._guard = (
+            _Guard(wanted, entity_id, time.monotonic() + 2 * self._command_timeout)
+            if timed_out and wanted is not None
+            else None
+        )
+
+    @callback
+    def _check_guard(self, entity_id: str, new: State | None) -> None:
+        guard = self._guard
+        if guard is None or entity_id != guard.winner or new is None:
+            return
+        if time.monotonic() >= guard.until:
+            self._guard = None
+            return
+        if new.state in _NO_STATE or is_on(new) == guard.on:
+            return
+        self._guard = None  # put it back once, then leave the device alone
+        _LOGGER.warning(
+            "%s: %s turned %s after a timed-out command; restoring %s",
+            self.entity_id,
+            entity_id,
+            "on" if is_on(new) else "off",
+            "on" if guard.on else "off",
+        )
+        self.hass.async_create_task(
+            self.async_forward(SERVICE_TURN_ON if guard.on else SERVICE_TURN_OFF),
+            f"{DOMAIN} restore {self.entity_id}",
+        )
+
+    @callback
     def _record_failover(self, entity_id: str, reason: str) -> None:
         _LOGGER.warning(
             "%s: %s failed (%s), trying the next source", self.entity_id, entity_id, reason
@@ -275,12 +457,10 @@ class FailoverEntity(Entity):
         self.async_write_ha_state()
 
 
-def _wanted_state(service: str, state: State | None) -> bool | None:
-    """Return the on/off state *service* should lead to, or None if it is not a power command."""
+def _wanted_state(service: str) -> bool | None:
+    """Return the on/off state *service* leads to, or None if it is not a power command."""
     if service == SERVICE_TURN_ON:
         return True
     if service == SERVICE_TURN_OFF:
         return False
-    if service == SERVICE_TOGGLE and state is not None and state.state not in _UNUSABLE:
-        return not is_on(state)
     return None

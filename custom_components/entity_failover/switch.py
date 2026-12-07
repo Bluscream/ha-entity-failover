@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.const import SERVICE_TURN_OFF, SERVICE_TURN_ON
+from homeassistant.const import SERVICE_TOGGLE, SERVICE_TURN_OFF, SERVICE_TURN_ON
 
 from .entity import FailoverEntity, is_on
 
@@ -40,3 +40,7 @@ class FailoverSwitch(FailoverEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:  # noqa: ANN401, ARG002 - HA signature
         """Turn off through the first source that does it."""
         await self.async_forward(SERVICE_TURN_OFF)
+
+    async def async_toggle(self, **kwargs: Any) -> None:  # noqa: ANN401, ARG002 - HA signature
+        """Toggle, decided when the command's turn comes rather than when it is queued."""
+        await self.async_forward(SERVICE_TOGGLE)

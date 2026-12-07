@@ -9,7 +9,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
+    OptionsFlow,
 )
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN, Platform
 from homeassistant.core import callback
@@ -44,6 +44,9 @@ _FAILOVER_SOURCE = "failover_source"
 _ALREADY_CONFIGURED = "already_configured"
 _SOURCE_UNAVAILABLE = "source_unavailable"
 _NO_COMMON_MODES = "no_common_modes"
+_NO_NATIVE_SOURCE = "no_native_source"
+_DISABLED_SOURCE = "disabled_source"
+_EMPTY_NAME = "empty_name"
 
 
 class SourceError(Exception):
@@ -81,11 +84,16 @@ def build_data(
     if any(entity_id.split(".", 1)[0] not in SOURCE_DOMAINS[platform] for entity_id in sources):
         msg = f"wrong_type_{platform}"
         raise SourceError(msg)
+    if platform != Platform.SWITCH and not any(e.split(".", 1)[0] == platform for e in sources):
+        # Without one, a light would silently lose brightness and colour.
+        raise SourceError(_NO_NATIVE_SOURCE)
     references: list[str] = []
     for entity_id in sources:
         registered = registry.async_get(entity_id)
         if registered is not None and registered.platform == DOMAIN:
             raise SourceError(_FAILOVER_SOURCE)
+        if registered is not None and registered.disabled_by is not None:
+            raise SourceError(_DISABLED_SOURCE)
         references.append(registered.id if registered else entity_id)
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.entry_id != exclude_entry and entry.data[CONF_SOURCES] == references:
@@ -140,11 +148,13 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
+                if not user_input[CONF_NAME].strip():
+                    raise SourceError(_EMPTY_NAME)  # noqa: TRY301 - same handling as the others
                 data = build_data(self.hass, user_input[CONF_SOURCES])
             except SourceError as ex:
                 errors["base"] = str(ex)
             else:
-                self._title = user_input[CONF_NAME]
+                self._title = user_input[CONF_NAME].strip()
                 self._data = data
                 if data[CONF_PLATFORM] == Platform.CLIMATE:
                     return await self.async_step_thermostat()
@@ -207,7 +217,7 @@ def current_sources(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
     return [entity_id for entity_id in resolved if entity_id]
 
 
-class EntityFailoverOptionsFlow(OptionsFlowWithReload):
+class EntityFailoverOptionsFlow(OptionsFlow):
     """Change the sources and how long each gets before the next one is tried."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -227,9 +237,9 @@ class EntityFailoverOptionsFlow(OptionsFlowWithReload):
             except SourceError as ex:
                 errors["base"] = str(ex)
             else:
-                # The sources live in the entry data; the reload after this
-                # flow picks up both.
-                self.hass.config_entries.async_update_entry(entry, data=data)
+                # Sources (entry data) and timeouts change in one update, so the
+                # entry's update listener reloads it once.
+                self.hass.config_entries.async_update_entry(entry, data=data, options=options)
                 return self.async_create_entry(data=options)
         schema = vol.Schema(
             {

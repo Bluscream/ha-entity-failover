@@ -11,7 +11,7 @@ from homeassistant.components.light import (
     LightEntityFeature,
     color_supported,
 )
-from homeassistant.const import SERVICE_TURN_OFF, SERVICE_TURN_ON
+from homeassistant.const import SERVICE_TOGGLE, SERVICE_TURN_OFF, SERVICE_TURN_ON
 from homeassistant.exceptions import ServiceValidationError
 
 from .const import CONF_CAPABILITIES, DOMAIN
@@ -101,3 +101,7 @@ class FailoverLight(FailoverEntity, LightEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:  # noqa: ANN401 - HA signature
         """Turn off through the first source that does it."""
         await self.async_forward(SERVICE_TURN_OFF, kwargs)
+
+    async def async_toggle(self, **kwargs: Any) -> None:  # noqa: ANN401 - HA signature
+        """Toggle, decided when the command's turn comes rather than when it is queued."""
+        await self.async_forward(SERVICE_TOGGLE, kwargs)

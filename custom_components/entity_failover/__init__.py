@@ -36,7 +36,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if is_new and (area_id := _first_source_area(hass, entry)) is not None:
         devices.async_update_device(device.id, area_id=area_id)
     await hass.config_entries.async_forward_entry_setups(entry, [entry.data[CONF_PLATFORM]])
+    loaded = (dict(entry.data), dict(entry.options))
+
+    async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+        # New sources or timeouts need a reload; a rename only renames the device.
+        if (dict(entry.data), dict(entry.options)) != loaded:
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+            return
+        _rename_device(hass, entry)
+
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
+
+
+def _rename_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Keep the device named after the entry when the entry is renamed."""
+    devices = dr.async_get(hass)
+    device = devices.async_get_device_by_identifier((DOMAIN, entry.entry_id), entry.entry_id)
+    if device is not None and device.name != entry.title:
+        devices.async_update_device(device.id, name=entry.title)
 
 
 def _first_source_area(hass: HomeAssistant, entry: ConfigEntry) -> str | None:

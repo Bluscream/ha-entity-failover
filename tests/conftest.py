@@ -67,7 +67,9 @@ class Synthetic:
         self._attr_unique_id = name
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.up = True
-        #: "fail" raises, "hang" never answers, "ignore" answers without changing state.
+        #: "fail" raises, "hang" never answers, "ignore" answers without changing state,
+        #: "late" acts but then does not answer (like a slow refresh after the command),
+        #: "drop" goes unavailable when switched off (like a TV losing its network).
         self.mode: str | None = None
 
     @property
@@ -101,12 +103,19 @@ class SyntheticSwitch(Synthetic, SwitchEntity):
         if await self._command("on", kwargs):
             self._attr_is_on = True
             self.async_write_ha_state()
+            if self.mode == "late":
+                await asyncio.sleep(3600)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off."""
         if await self._command("off", kwargs):
+            if self.mode == "drop":
+                self.set_up(up=False)
+                return
             self._attr_is_on = False
             self.async_write_ha_state()
+            if self.mode == "late":
+                await asyncio.sleep(3600)
 
 
 class SyntheticLight(Synthetic, LightEntity):

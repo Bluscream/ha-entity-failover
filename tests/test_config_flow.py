@@ -65,6 +65,35 @@ async def test_light_must_report_during_setup(
 
 
 @pytest.mark.usefixtures("devices")
+async def test_empty_name_and_disabled_source(hass: HomeAssistant) -> None:
+    """Finding 18: an empty name and a disabled source were accepted."""
+    assert (await create(hass, "  ", "light.a", "light.b"))["errors"] == {"base": "empty_name"}
+    er.async_get(hass).async_update_entity("light.b", disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert (await create(hass, "X", "light.a", "light.b"))["errors"] == {"base": "disabled_source"}
+
+
+@pytest.mark.usefixtures("devices")
+async def test_light_keeps_a_light(hass: HomeAssistant) -> None:
+    """Finding 18: reconfiguring a light down to on/off sources silently lost its controls."""
+    await create(hass, "Lamp", "light.a", "light.b")
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_SOURCES: ["switch.socket", "switch.socket"]}
+    )
+    assert result["errors"] == {"base": "same_source"}
+    socket2 = SyntheticSwitch("Socket 2")
+    await add(hass, socket2)
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_SOURCES: ["switch.socket", "switch.socket_2"]}
+    )
+    assert result["errors"] == {"base": "no_native_source"}
+
+
+@pytest.mark.usefixtures("devices")
 async def test_type_follows_the_first_source(hass: HomeAssistant) -> None:
     """A socket first makes a switch; a light first makes a light."""
     assert (await create(hass, "S", "switch.socket", "light.a"))["type"] == "create_entry"

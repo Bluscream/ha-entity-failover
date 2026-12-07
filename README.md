@@ -56,6 +56,23 @@ passed over when it
 The last failover and its reason are in the `last_failover` attribute and the log. When
 every source fails, the error lists each source and why.
 
+**After a failure.** A source that just failed a command is passed over for 5 minutes, or
+until its state changes: the entity shows the source that did the work, and the next command
+goes there first instead of waiting out the same timeout again. If a source timed out but
+may still act late (some integrations cannot cancel a command already sent), the entity puts
+the commanded on/off state back once if the device flips away from it within twice the
+command timeout. When several on/off commands queue up behind a slow one, only the newest is
+carried out.
+
+**On and off.** Lights, switches and the like are on when their state is `on`; media players
+when they are on, playing, paused, idle or buffering. A device that goes `unavailable` when
+switched off (many TVs) counts as off. Sources whose state is `unknown`, such as optimistic
+switches after a restart, still take commands.
+
+**Limits.** The confirmation check cannot tell a stale state from a fresh one: a source that
+already shows the target state counts as confirmed. When the command falls back to an on/off
+source, brightness and colour are dropped (logged).
+
 **Types.** The first source decides the type: a light, a thermostat, or a switch for
 anything else that turns on and off. A light or switch can use any on/off entity (switch,
 light, input boolean, fan, media player, siren, humidifier) as a later source; through

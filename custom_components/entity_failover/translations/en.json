@@ -30,7 +30,10 @@
       "failover_source": "A failover entity cannot use another failover entity.",
       "already_configured": "These sources are already used by a failover entity in this order.",
       "source_unavailable": "The sources of the entity's own type must be available during setup, so their shared controls can be read.",
-      "no_common_modes": "The thermostats must have at least one HVAC mode in common."
+      "no_common_modes": "The thermostats must have at least one HVAC mode in common.",
+      "no_native_source": "Keep at least one source of the entity's own type (a light for a light, a thermostat for a thermostat).",
+      "disabled_source": "One of the sources is disabled; enable it or choose another.",
+      "empty_name": "Enter a name."
     },
     "abort": {
       "reconfigure_successful": "The sources were changed."
@@ -46,7 +49,9 @@
       "failover_source": "A failover entity cannot use another failover entity.",
       "already_configured": "These sources are already used by a failover entity in this order.",
       "source_unavailable": "The sources of the entity's own type must be available, so their shared controls can be read.",
-      "no_common_modes": "The thermostats must have at least one HVAC mode in common."
+      "no_common_modes": "The thermostats must have at least one HVAC mode in common.",
+      "no_native_source": "Keep at least one source of the entity's own type (a light for a light, a thermostat for a thermostat).",
+      "disabled_source": "One of the sources is disabled; enable it or choose another."
     },
     "step": {
       "init": {
@@ -64,8 +69,14 @@
     }
   },
   "exceptions": {
-    "no_source": { "message": "No source is available for this command." },
-    "all_failed": { "message": "Every source failed: {failures}" },
-    "color_temp_out_of_range": { "message": "The color temperature is outside the range all sources share." }
+    "no_source": {
+      "message": "No source is available for this command."
+    },
+    "all_failed": {
+      "message": "Every source failed: {failures}"
+    },
+    "color_temp_out_of_range": {
+      "message": "The color temperature is outside the range all sources share."
+    }
   }
 }

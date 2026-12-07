@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.components.light import ColorMode
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.entity_failover.const import (
@@ -225,7 +225,8 @@ async def test_switch_over_mixed_sources(hass: HomeAssistant) -> None:
     radio.mode = "fail"
     await call(hass, "turn_on", "switch.radio_power")
     assert socket.calls == [("on", {})]
-    assert hass.states.get("switch.radio_power").state == STATE_OFF  # follows the radio
+    # The radio failed, so the entity follows the socket that did the work.
+    assert hass.states.get("switch.radio_power").state == STATE_ON
 
 
 async def test_thermostat(hass: HomeAssistant) -> None:
