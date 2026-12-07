@@ -151,11 +151,42 @@ async def test_no_usable_source(
     assert all(device.calls == [] for device in lamp)
 
 
-async def _set_options(hass: HomeAssistant, entry: ConfigEntry, **options: float) -> None:
+async def _set_options(hass: HomeAssistant, entry: ConfigEntry, **options: Any) -> None:
     flow = await hass.config_entries.options.async_init(entry.entry_id)
-    defaults = {CONF_COMMAND_TIMEOUT: 45, CONF_VERIFY_TIMEOUT: 0}
+    defaults = {
+        "sources": hass.states.get("light.lamp").attributes["sources"],
+        CONF_COMMAND_TIMEOUT: 45,
+        CONF_VERIFY_TIMEOUT: 0,
+    }
     await hass.config_entries.options.async_configure(flow["flow_id"], {**defaults, **options})
     await hass.async_block_till_done()
+
+
+async def test_configure_changes_the_sources(
+    hass: HomeAssistant, lamp: tuple[SyntheticLight, SyntheticLight, SyntheticSwitch]
+) -> None:
+    """Configure edits the sources and their order as well as the timeouts."""
+    del lamp
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    # The form starts with the current sources.
+    suggested = {
+        str(key): key.description["suggested_value"]
+        for key in flow["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+    assert suggested["sources"] == ["light.lamp_wifi", "light.lamp_bluetooth", "switch.lamp_socket"]
+    await _set_options(hass, entry, sources=["light.lamp_bluetooth", "light.lamp_wifi"])
+    state = hass.states.get("light.lamp")
+    assert state.attributes["sources"] == ["light.lamp_bluetooth", "light.lamp_wifi"]
+    assert state.attributes["active_entity_id"] == "light.lamp_bluetooth"
+
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"],
+        {"sources": ["light.lamp_wifi"], CONF_COMMAND_TIMEOUT: 45, CONF_VERIFY_TIMEOUT: 0},
+    )
+    assert result["errors"] == {"base": "too_few_sources"}
 
 
 async def test_hanging_source_times_out(

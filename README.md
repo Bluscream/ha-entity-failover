@@ -89,10 +89,12 @@ during setup, so their shared controls can be read; on/off sources may be offlin
 
 | Option | Default | What it does |
 | :--- | :--- | :--- |
+| Sources, in order | as set up | The entities tried for each command, first to last. Drag to reorder. |
 | Command timeout | 45 s | How long a source gets to accept a command before the next one is tried. |
 | Confirmation timeout | 0 (off) | After turning a source on or off, wait this long for it to show the new state, otherwise try the next source. |
 
-Change the sources or their order with **Reconfigure**, the timeouts with **Configure**.
+**Configure** on the integration entry changes the sources, their order and the timeouts.
+**Reconfigure** in the entry's menu changes only the sources.
 
 ## Development
 

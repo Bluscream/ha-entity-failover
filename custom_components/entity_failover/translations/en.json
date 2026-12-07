@@ -37,13 +37,26 @@
     }
   },
   "options": {
+    "error": {
+      "too_few_sources": "Choose at least two existing entities.",
+      "same_source": "Choose each entity only once.",
+      "wrong_type_light": "A light can only use lights and on/off entities (switches, input booleans, fans, media players, sirens, humidifiers).",
+      "wrong_type_switch": "A switch can only use on/off entities (switches, lights, input booleans, fans, media players, sirens, humidifiers).",
+      "wrong_type_climate": "A thermostat can only use thermostats.",
+      "failover_source": "A failover entity cannot use another failover entity.",
+      "already_configured": "These sources are already used by a failover entity in this order.",
+      "source_unavailable": "The sources of the entity's own type must be available, so their shared controls can be read.",
+      "no_common_modes": "The thermostats must have at least one HVAC mode in common."
+    },
     "step": {
       "init": {
         "data": {
+          "sources": "Sources, in order",
           "command_timeout": "Command timeout",
           "verify_timeout": "Confirmation timeout"
         },
         "data_description": {
+          "sources": "The entities tried for each command, first to last. Drag to reorder.",
           "command_timeout": "How long a source gets to accept a command before the next one is tried. Bluetooth devices can take tens of seconds to connect.",
           "verify_timeout": "After turning a source on or off, wait this long for it to show the new state; if it does not, try the next source. 0 turns the check off."
         }

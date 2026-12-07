@@ -190,30 +190,50 @@ class EntityFailoverConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = str(ex)
             else:
                 return self.async_update_reload_and_abort(entry, data=data)
-        registry = er.async_get(self.hass)
-        current = [
-            er.async_resolve_entity_id(registry, reference)
-            for reference in entry.data[CONF_SOURCES]
-        ]
         schema = vol.Schema({vol.Required(CONF_SOURCES): _sources_selector()})
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
-                schema, user_input or {CONF_SOURCES: [e for e in current if e]}
+                schema, user_input or {CONF_SOURCES: current_sources(self.hass, entry)}
             ),
             errors=errors,
         )
 
 
+def current_sources(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """Return the entry's sources as entity IDs, in order."""
+    registry = er.async_get(hass)
+    resolved = (er.async_resolve_entity_id(registry, ref) for ref in entry.data[CONF_SOURCES])
+    return [entity_id for entity_id in resolved if entity_id]
+
+
 class EntityFailoverOptionsFlow(OptionsFlowWithReload):
-    """Set how long a source gets before the next one is tried."""
+    """Change the sources and how long each gets before the next one is tried."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show the timeouts."""
+        """Show the sources and the timeouts."""
+        entry = self.config_entry
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            options = dict(user_input)
+            sources = options.pop(CONF_SOURCES)
+            try:
+                data = build_data(
+                    self.hass,
+                    sources,
+                    platform=entry.data[CONF_PLATFORM],
+                    exclude_entry=entry.entry_id,
+                )
+            except SourceError as ex:
+                errors["base"] = str(ex)
+            else:
+                # The sources live in the entry data; the reload after this
+                # flow picks up both.
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                return self.async_create_entry(data=options)
         schema = vol.Schema(
             {
+                vol.Required(CONF_SOURCES): _sources_selector(),
                 vol.Required(
                     CONF_COMMAND_TIMEOUT, default=DEFAULT_COMMAND_TIMEOUT
                 ): selector.NumberSelector(
@@ -238,7 +258,12 @@ class EntityFailoverOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
+        suggested = user_input or {
+            **entry.options,
+            CONF_SOURCES: current_sources(self.hass, entry),
+        }
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options),
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
         )
